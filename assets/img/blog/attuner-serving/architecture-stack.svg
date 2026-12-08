@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="Three-layer zero-fork PIC serving architecture">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#176fa3"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+    </marker>
+  </defs>
+  <rect width="960" height="540" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+
+  <!-- Title -->
+  <text x="480" y="34" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#0f172a">Three-Layer PIC Serving Stack: Cluster Control Plane, Stock Single-Node Engines, and ATTUNER</text>
+
+  <!-- Layer 1: Cluster Control Plane (Orthogonal) -->
+  <rect x="28" y="54" width="904" height="76" rx="10" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6,4"/>
+  <text x="46" y="76" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#475569">LAYER 1 · CLUSTER CONTROL PLANE — ORTHOGONAL, e.g., Nebula · arXiv:2611.09474</text>
+  <rect x="46" y="88" width="270" height="30" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="181" y="107" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#334155">Cache-Aware Multi-Node Routing</text>
+  <rect x="345" y="88" width="270" height="30" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="480" y="107" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#334155">Ghost-Hit PC / PIC Capacity Partitioning</text>
+  <rect x="644" y="88" width="270" height="30" rx="6" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="779" y="107" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" fill="#334155">Remote Fetch &amp; Prefill-Time Scheduling</text>
+
+  <!-- Dashed arrow down -->
+  <line x1="480" y1="130" x2="480" y2="156" stroke="#475569" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+  <text x="492" y="147" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#64748b">orthogonal composition</text>
+
+  <!-- Layer 2: Single-Node Data Plane -->
+  <rect x="28" y="158" width="904" height="248" rx="10" fill="#f0f9ff" stroke="#176fa3" stroke-width="1.8"/>
+  <text x="46" y="181" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#176fa3">LAYER 2 · SINGLE-NODE DUAL-ENGINE DATA PLANE — attuner.serving</text>
+
+  <!-- Shared ArtifactKVStore -->
+  <rect x="46" y="194" width="868" height="48" rx="8" fill="#ffffff" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="480" y="214" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#0369a1">Engine-Agnostic ArtifactKVStore · Shared Across vLLM and SGLang</text>
+  <text x="480" y="233" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#334155">blake2b(ns, token_ids) · Half-RAM Token-First [T, L, H_kv, 2*D] Pinned RAM · LRU Cap · store_meta.json</text>
+
+  <!-- Arrows from store to vLLM and SGLang -->
+  <line x1="255" y1="242" x2="255" y2="262" stroke="#176fa3" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+  <line x1="705" y1="242" x2="705" y2="262" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arrow-teal)"/>
+
+  <!-- vLLM box -->
+  <rect x="46" y="264" width="420" height="128" rx="8" fill="#ffffff" stroke="#176fa3" stroke-width="1.4"/>
+  <rect x="46" y="264" width="420" height="28" rx="8" fill="#176fa3"/>
+  <rect x="46" y="280" width="420" height="12" fill="#176fa3"/>
+  <text x="256" y="283" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#ffffff">Stock vLLM &gt;= 0.34 · V1 Engine</text>
+  <text x="62" y="312" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0f172a">AttunerPICConnector via KVConnectorBase_V1</text>
+  <text x="62" y="330" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">• Native L1 GPU Prefix Cache synergy via start_token skip</text>
+  <text x="62" y="348" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">• Batched multi-request GPU index build in start_load_kv</text>
+  <text x="62" y="366" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#0369a1" font-weight="600">• Single-Kernel Triton Scatter → 4D b_h_n_2d Paged Blocks</text>
+  <text x="62" y="382" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#64748b">  grid=(T, L) · 3.35×–5.15× faster vs 36-layer loop</text>
+
+  <!-- SGLang box -->
+  <rect x="494" y="264" width="420" height="128" rx="8" fill="#ffffff" stroke="#0f766e" stroke-width="1.4"/>
+  <rect x="494" y="264" width="420" height="28" rx="8" fill="#0f766e"/>
+  <rect x="494" y="280" width="420" height="12" fill="#0f766e"/>
+  <text x="704" y="283" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#ffffff">Stock SGLang &gt;= 1.0 · UnifiedRadixCache</text>
+  <text x="510" y="312" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#0f172a">AttunerPICRadixCache via Runtime Hook</text>
+  <text x="510" y="330" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">• Native L1 RadixTree + GPU-sliced pinned DMA</text>
+  <text x="510" y="348" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#475569">• GQA-exact Q-only LoRA fix + tree_core free guard</text>
+  <text x="510" y="366" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#0f766e" font-weight="600">• Single-Kernel Triton Scatter → Split K/V KVPool</text>
+  <text x="510" y="382" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" fill="#64748b">  grid=(T, L) · 2.05×–7.73× faster · ~1.29 TB/s HBM2</text>
+
+  <!-- Arrow to Layer 3 -->
+  <line x1="255" y1="406" x2="255" y2="430" stroke="#176fa3" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+  <line x1="705" y1="406" x2="705" y2="430" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arrow-teal)"/>
+
+  <!-- Layer 3: Model Adaptation Layer -->
+  <rect x="28" y="432" width="904" height="88" rx="10" fill="#fefce8" stroke="#ca8a04" stroke-width="1.5"/>
+  <text x="46" y="454" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#a16207">LAYER 3 · 0%-RECOMPUTATION MODEL QUALITY LAYER — ATTUNER · arXiv:2609.36722</text>
+  <rect x="46" y="466" width="420" height="40" rx="6" fill="#ffffff" stroke="#eab308"/>
+  <text x="256" y="483" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Mode A: Merged HF Weights · W_q' = W_q + (α/r) B A</text>
+  <text x="256" y="499" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">0% online LoRA decode overhead · Offline base KV frozen</text>
+  <rect x="494" y="466" width="420" height="40" rx="6" fill="#ffffff" stroke="#eab308"/>
+  <text x="704" y="483" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a">Mode B: Single-Engine Dynamic PEFT LoRA</text>
+  <text x="704" y="499" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#475569">LoRA OFF for cold base KV · LoRA ON online · +0.4 ms/tok on SGLang</text>
+</svg>
