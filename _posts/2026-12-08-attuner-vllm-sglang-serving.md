@@ -258,6 +258,14 @@ Re-running all 6 official datasets—5,914 examples under `bs=0` continuous batc
   <figcaption><strong>Figure 4. Full 6-dataset continuous-batching E2E throughput on NVIDIA L4 24GB across 5,914 examples.</strong> Both engines beat Full Attention on all 6 datasets, achieving <strong>1.67×</strong> total speedup on vLLM—from <code>5952.5 s</code> down to <code>3570.8 s</code>—and <strong>1.68×</strong> on SGLang—from <code>6328.1 s</code> down to <code>3770.9 s</code>. Even on TheoremQA and MedCalc-Bench, where PIC+ATTUNER generates 8%–12% more decode tokens than Full, net wall time still improves across both engines.</figcaption>
 </figure>
 
+### Why Eliminating Prefill Yields Up to 2.39× End-to-End Speedup
+
+A natural question arises here: *if PIC only speeds up prefill, why does total end-to-end runtime drop by 1.67× to 2.39×?* At batch size 1, decode is memory-bandwidth bound and often dominates 85%–90% of request latency, diluting prefill savings. Under **continuous batching**, however, the physics flip:
+
+1. **Batching compresses decode by an order of magnitude, but cannot compress prefill FLOPs.** Reading model weights once from HBM can simultaneously advance 32–64 decoding sequences, multiplying decode throughput. Prefill, by contrast, is compute-bound—every prompt token requires full matrix multiplication regardless of batch size. On BigCodeBench, the 667 tasks total **3.35 million prompt tokens** against just **0.17 million output tokens**, a 20:1 ratio. Under continuous batching on L4, prefill grows from a ~10% single-request footnote into **55%–60% of total wall time**. Caching 96.9% of those prompt tokens—3.24 million tokens—cuts total runtime in half, even though `vLLM PIC+ATTUNER` actually emits 5.3% *more* output tokens than Full.
+2. **Shared L1 KV blocks enlarge concurrent decode batches and stop prefill stalls.** When concurrent requests share a skill prefix, L1 GPU prefix caching lets them reference the same physical KV blocks, freeing VRAM for larger decode batches while eliminating long chunked-prefill interruptions. Figure 3 isolates both pieces on A100 BigCodeBench: removing prefill FLOPs alone with L1 off delivers **1.25×**, and adding L1 block sharing lifts total speedup to **2.04×**.
+3. **Output length shifts are secondary—not the driver.** Slightly shorter answers help modestly on MuSiQue and CHAMP by ~13%, while MedCalc-Bench and TheoremQA generate **10%–12.5% more decode tokens** than Full and still finish **1.25×–1.49× faster** overall.
+
 ### Official Cross-Engine Quality Parity on A100-40GB
 
 <div class="blog-table-wrap">
@@ -296,10 +304,10 @@ Stepping back from both the model-adaptation study <a href="#ref-1">[1]</a> and 
 2. **Memory layout is a first-order PCIe DMA primitive.** Never slice a pinned CPU tensor along a non-leading axis before async H2D transfer. Moving from `[L, T, H_kv, 2*D]` to token-first `[T, L, H_kv, 2*D]` cut host RAM in half and eliminated silent synchronous pageable copies in one stroke.
 3. **Working with stock engines sharpens connector contracts.** Staying on stock vLLM V1 and SGLang 1.0 made cross-engine parity (`0.02%`) and KV store sharing effortless, while surfacing subtle production edge cases—chunked-prefill save completion, preemption block-table resets, eviction re-matching, and GQA Q-only LoRA normalization—that every serious KV connector must handle cleanly.
 4. **Four promising directions ahead:**
-   - **Composing 0%-Recompute Execution with Distributed Cluster PIC Schedulers:** Pairing `attuner.serving` and our Triton data plane with cluster-level PIC controllers like Nebula <a href="#ref-8">[8]</a> and tiered KV stores like LMCache <a href="#ref-9">[9]</a> to combine high cluster hit rates, 0% recomputation, and near-Full accuracy.
-   - **Tensor-Parallel `TP > 1` & Disaggregated Prefill-Decode Sharding:** Extending `ArtifactKVStore` and our Triton scatter kernels to shard KV heads cleanly across TP ranks and stream pre-computed artifact KV over RDMA or NVLink into dedicated decode pools.
-   - **Quantized Artifact KV Reuse with Query Adaptation:** Quantizing stored artifact KV to `FP8` or `INT4` can cut host RAM and PCIe transfer time by another 2×–4×; because ATTUNER learns how online queries read a frozen cache, co-adapting query projections to quantized frozen KV is a compelling recomputation-free path.
-   - **Multi-Tenant Agent Skill & Memory Libraries:** As agent frameworks accumulate thousands of reusable skills and long-term memories, pairing frozen base-model KV banks with lightweight shared or domain-specific query adapters enables near-instant context composition across tenants.
+   - **Reshaping Prefill-Decode Disaggregation into a 3-Tier Stack:** Modern disaggregated serving systems like **DistServe** <a href="#ref-12">[12]</a> and **Mooncake** <a href="#ref-13">[13]</a> split clusters into dedicated Prefill and Decode pools so heavy prefill does not stall decode. In agent and RAG workloads with 10:1 to 20:1 prompt-to-output ratios, however, the online Prefill pool still consumes most of the cluster's compute whenever document combinations change. Combining P/D disaggregation with **0%-recompute ATTUNER** unlocks a cleaner **3-tier architecture**: an asynchronous *Cold-P pool* running unmodified base weights builds immutable content-addressed KV blobs once into a *Shared KV Fabric* such as Mooncake or LMCache <a href="#ref-9">[9]</a>, while a *Hot-D pool* running Merged ATTUNER lets cache-hit requests **bypass the online Prefill pool entirely**—fetching base KV over RDMA or NIXL into our same Triton scatter kernel, running only 20–100 query tokens, and entering decode with zero interference. Unlike 10%–20% recompute methods whose online repair either disrupts D-node decode latency or forces an extra P-node hop, ATTUNER's frozen-KV, online-Q-only design maps natively onto heterogeneous P/D weight decoupling and can shrink the P:D GPU ratio dramatically.
+   - **Composing Single-Node Execution with Cluster PIC Schedulers:** Pairing `attuner.serving` and our Triton data plane with cluster-level PIC controllers like Nebula <a href="#ref-8">[8]</a> to jointly optimize cache-aware routing, PC/PIC capacity partitioning, and 0%-recompute execution.
+   - **Tensor-Parallel `TP > 1` & Quantized Artifact KV Reuse:** Extending `ArtifactKVStore` and our Triton scatter kernels to shard KV heads cleanly across TP ranks, and quantizing stored artifact KV to `FP8` or `INT4` to cut host RAM and PCIe/RDMA transfer time by another 2×–4×—where query-side ATTUNER adaptation can naturally absorb quantization drift without recomputing cached KV.
+   - **Multi-Tenant Agent Skill & Memory Libraries:** As agent platforms accumulate thousands of reusable skills and long-term memories, pairing frozen base-model KV banks with lightweight shared or domain-specific query adapters enables near-instant context composition across tenants.
 
 ## References
 
@@ -315,6 +323,8 @@ Stepping back from both the model-adaptation study <a href="#ref-1">[1]</a> and 
   <li id="ref-9"><strong>LMCache:</strong> Y. Cheng, J. Yao, K. Du, et al. <em>LMCache: An Efficient KV Cache Layer for Enterprise-Scale LLM Inference</em>. <a href="https://github.com/LMCache/LMCache" target="_blank" rel="noopener noreferrer">github.com/LMCache/LMCache</a>, 2024–2025.</li>
   <li id="ref-10"><strong>Triton:</strong> P. Tillet, H. T. Kung, and D. Cox. <em>Triton: An Intermediate Language and Compiler for Tiled Neural Network Computations</em>. MAPL 2019.</li>
   <li id="ref-11"><strong>LoRA:</strong> E. J. Hu, Y. Shen, P. Wallis, Z. Allen-Zhu, Y. Li, S. Wang, L. Wang, and W. Chen. <em>LoRA: Low-Rank Adaptation of Large Language Models</em>. ICLR 2022, <a href="https://arxiv.org/abs/2106.09685" target="_blank" rel="noopener noreferrer">arXiv:2106.09685</a>.</li>
+  <li id="ref-12"><strong>DistServe:</strong> Y. Zhong, S. Liu, J. Chen, J. Hu, Y. Zhu, X. Liu, X. Jin, and H. Zhang. <em>DistServe: Disaggregating Prefill and Decoding for Goodput-Optimized Large Language Model Serving</em>. OSDI 2024, <a href="https://arxiv.org/abs/2401.09670" target="_blank" rel="noopener noreferrer">arXiv:2401.09670</a>.</li>
+  <li id="ref-13"><strong>Mooncake:</strong> R. Qin, Z. Li, W. He, M. Zhang, Y. Wu, W. Zheng, and X. Xu. <em>Mooncake: A KVCache-centric Disaggregated Architecture for LLM Serving</em>. FAST 2025, <a href="https://arxiv.org/abs/2407.00079" target="_blank" rel="noopener noreferrer">arXiv:2407.00079</a>.</li>
 </ol>
 
 </div>
@@ -397,9 +407,17 @@ Stepping back from both the model-adaptation study <a href="#ref-1">[1]</a> and 
 在同一张 NVIDIA L4 24GB 上重跑全部 6 个官方测试集——共 5,914 条样本，`bs=0` 连续批处理，100% 驻留主机内存——双引擎从最初的倒挂彻底逆转为 **6 个数据集在 vLLM 与 SGLang 上全面正提速**：
 
 <figure class="blog-figure">
-  <img src="/assets/img/blog/attuner-serving/l4-6dataset-throughput.svg" alt="NVIDIA L4 24GB 上 6 数据集连续批处理端到端吞吐加速比，12/12 全面胜出" data-zoomable />
+  <img src="/assets/img/blog/attuner-serving/l4-6dataset-throughput.svg" alt="NVIDIA L4 24GB 上 6 数据集连续批处理端到端吞吐加速比，双引擎全面胜出" data-zoomable />
   <figcaption><strong>图 4. NVIDIA L4 24GB 全量 6 数据集连续批处理端到端吞吐加速，共 5,914 条样本。</strong>双引擎在全部 6 个数据集上均快于 Full Attention，总耗时 vLLM 从 <code>5952.5 s</code> 降至 <code>3570.8 s</code>，加速 <strong>1.67×</strong>；SGLang 从 <code>6328.1 s</code> 降至 <code>3770.9 s</code>，加速 <strong>1.68×</strong>。即便在 TheoremQA 与 MedCalc-Bench 上 PIC+ATTUNER 多生成了 8%–12% 的解码 token，依然实现净端到端提速。</figcaption>
 </figure>
+
+### 为什么只加速 Prefill 的 PIC，能在端到端吞吐上带来最高 2.39× 加速？
+
+很多读者会有一个很自然的疑问：*PIC 只加速 TTFT，为什么端到端总耗时还能降 1.67× 到 2.39×？* 在单请求 `bs=1` 下，Decode 受限于显存带宽，常常占掉 85%–90% 的总时间，Prefill 加速确实会被稀释；但进入**高并发连续批处理**后，物理格局彻底反转：
+
+1. **批处理能把 Decode 压扁十几倍，却压不扁 Prefill 的刚性算力。** Decode 阶段把 32–64 条请求拼成一个 batch，读一遍模型权重就能同时吐出几十个 token，单位 token 耗时骤降；而 Prefill 是计算密集型，每个 prompt token 都要老实做完完整矩阵乘。以 BigCodeBench 为例，667 条样本总计 **335 万个 prompt token**，而输出仅 **17 万个 token**，比例高达 20:1。高并发下，Prefill 从单请求时的 ~10% 小头反客为主，占到总耗时的 **55%–60%**；缓存 96.9% 的 prompt token 后，即便 `vLLM PIC+ATTUNER` 多生成了 5.3% 的输出，总耗时依然直接腰斩。
+2. **L1 共享 KV 块放大并发 Decode 批次，并消除 Prefill 抢占抖动。** 并发请求共享同一份 skill 前缀时，L1 GPU 前缀缓存让它们物理复用同一批显存块，显存里能同时塞进更大的 Decode batch，且不再被长 Chunked Prefill 反复打断。图 3 在 A100 BigCodeBench 上已清晰拆出两部分收益：关 L1 纯砍 Prefill 算力达 **1.25×**，叠加 L1 共享块后升至 **2.04×**。
+3. **输出长度差异只是次要因素。** MuSiQue 与 CHAMP 上略短的输出顺带贡献了约 13% 的时间缩减，而 MedCalc-Bench 与 TheoremQA 上 PIC+ATTUNER 明明**多吐了 10%–12.5% 的 token**，依然净提速 **1.25×–1.49×**。
 
 ### 双引擎跨全量官方质量精度对齐（NVIDIA A100-40GB）
 
@@ -439,9 +457,9 @@ Stepping back from both the model-adaptation study <a href="#ref-1">[1]</a> and 
 2. **张量内存布局是 PCIe 异步 DMA 的一等公民。** 永远不要在异步 H2D 之前沿非最外维切片锁页 CPU 张量。将 `[L, T, H_kv, 2*D]` 转为 Token-First `[T, L, H_kv, 2*D]`，一次性同时解决了内存翻倍与隐式同步拷贝两个难题。
 3. **贴合原版引擎开发会倒逼出更扎实的连接器契约。** 坚持不魔改引擎源码让我们轻松拿到 `0.02%` 的跨引擎精度一致与 KV 互通，也暴露了分块 prefill 保存完成判定、抢占换块重置、驱逐重试重匹配、GQA Q-only LoRA 归一化等生产级连接器必须严守的边界。
 4. **未来四个值得深挖的方向：**
-   - **单机零重算执行面与分布式集群 PIC 调度面打通**：将 `attuner.serving` 与 Triton 执行面接入集群级 PIC 路由/配额控制器如 Nebula <a href="#ref-zh-8">[8]</a>，以及分层外部存储如 LMCache <a href="#ref-zh-9">[9]</a>，在多节点生产集群中同时拿满高命中率、0% 重算延迟与近 Full 精度。
-   - **张量并行 `TP > 1` 与预填充-解码分离**：将 `ArtifactKVStore` 与 Triton Scatter 扩展到按 KV Head 切分的 TP 分片及跨机 RDMA / NVLink 流式注入。
-   - **量化离线 KV 复用与查询侧协同适配**：将离线 KV 量化到 `FP8` 或 `INT4` 可再把主机内存占用与 PCIe 搬运耗时压缩 2×–4×；由于 ATTUNER 本质是在学习在线查询如何读取冻结缓存，用查询侧适配器同步吸收 KV 量化误差是非常自然的零重算路径。
+   - **与 P/D 分离联动，演进为“冷建库–共享 KV 池–热解码”三层解耦架构**：现代 P/D 分离系统如 **DistServe** <a href="#ref-zh-12">[12]</a> 与 **Mooncake** <a href="#ref-zh-13">[13]</a> 将集群拆成独立的 Prefill 与 Decode 池以消除相互干扰，但在输入输出比 10:1–20:1 的智能体与 RAG 场景中，一旦文档组合变化，在线 P 池仍消耗掉绝大部分算力。将 P/D 分离与 **0% 重算的 ATTUNER** 结合，可自然演进为更高效的三层架构：异步 *Cold-P 池* 运行原版底座权重，只算一次新知识块并写入 *共享不可变 KV 池* 如 Mooncake 或 LMCache <a href="#ref-zh-9">[9]</a>；在线 *Hot-D 池* 运行 Merged ATTUNER，热请求直接**绕过在线 P 节点**，经 RDMA / NIXL 拉取底座 KV 并通过同一套 Triton Scatter 写入显存，顺手算完 20–100 个问题 token 即进入 Decode。相比需在线重算 10%–20% token 的方法——放 D 节点会打断 Decode 延迟、放 P 节点又多一跳调度——ATTUNER 的“底座冻结 + 在线改 Q”天然契合异构 P/D 权重解耦，有望把集群 P : D 算力比大幅压缩。
+   - **单机执行面与分布式集群 PIC 调度面打通**：将 `attuner.serving` 与 Triton 执行面接入集群级 PIC 控制器如 Nebula <a href="#ref-zh-8">[8]</a>，协同优化多机缓存感知路由、PC/PIC 容量配比与 0% 重算执行。
+   - **张量并行 `TP > 1` 与量化离线 KV 复用**：将 `ArtifactKVStore` 与 Triton Scatter 扩展至按 KV Head 切分的 TP 分片，并将离线 KV 量化到 `FP8` 或 `INT4` 以再压缩 2×–4× 主机内存与 PCIe/RDMA 传输耗时——而 ATTUNER 本质是在学在线查询如何读取冻结缓存，天然适合用查询侧适配同步吸收 KV 量化误差。
    - **多租户大规模智能体技能与记忆库**：当 Agent 平台沉淀成千上万条共享技能与长期记忆时，底座冻结的公共 KV 银行叠加轻量的共享或分领域查询适配器，有望实现跨租户的毫秒级上下文拼装。
 
 ## 参考文献
@@ -458,6 +476,8 @@ Stepping back from both the model-adaptation study <a href="#ref-1">[1]</a> and 
   <li id="ref-zh-9"><strong>LMCache：</strong>Y. Cheng, J. Yao, K. Du, et al. <em>LMCache: An Efficient KV Cache Layer for Enterprise-Scale LLM Inference</em>. <a href="https://github.com/LMCache/LMCache" target="_blank" rel="noopener noreferrer">github.com/LMCache/LMCache</a>, 2024–2025.</li>
   <li id="ref-zh-10"><strong>Triton：</strong>P. Tillet, H. T. Kung, and D. Cox. <em>Triton: An Intermediate Language and Compiler for Tiled Neural Network Computations</em>. MAPL 2019.</li>
   <li id="ref-zh-11"><strong>LoRA：</strong>E. J. Hu, Y. Shen, P. Wallis, Z. Allen-Zhu, Y. Li, S. Wang, L. Wang, and W. Chen. <em>LoRA: Low-Rank Adaptation of Large Language Models</em>. ICLR 2022, <a href="https://arxiv.org/abs/2106.09685" target="_blank" rel="noopener noreferrer">arXiv:2106.09685</a>.</li>
+  <li id="ref-zh-12"><strong>DistServe：</strong>Y. Zhong, S. Liu, J. Chen, J. Hu, Y. Zhu, X. Liu, X. Jin, and H. Zhang. <em>DistServe: Disaggregating Prefill and Decoding for Goodput-Optimized Large Language Model Serving</em>. OSDI 2024, <a href="https://arxiv.org/abs/2401.09670" target="_blank" rel="noopener noreferrer">arXiv:2401.09670</a>.</li>
+  <li id="ref-zh-13"><strong>Mooncake：</strong>R. Qin, Z. Li, W. He, M. Zhang, Y. Wu, W. Zheng, and X. Xu. <em>Mooncake: A KVCache-centric Disaggregated Architecture for LLM Serving</em>. FAST 2025, <a href="https://arxiv.org/abs/2407.00079" target="_blank" rel="noopener noreferrer">arXiv:2407.00079</a>.</li>
 </ol>
 
 </div>
