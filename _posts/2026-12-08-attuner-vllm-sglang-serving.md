@@ -1,6 +1,6 @@
 ---
 layout: post
-title: "Bringing ATTUNER to Stock vLLM and SGLang: From a 0.18× Regression to 1.68× Full-Suite Speedup"
+title: "Bringing ATTUNER to Stock vLLM and SGLang: Recomputation-Free KV Reuse in Practice"
 date: 2026-12-08 17:00:00 +0800
 description: "Systems lessons, Triton kernel optimizations, full 6-dataset dual-engine benchmarks, and future directions for recomputation-free Position-Independent KV Caching."
 tags: [kv-cache, llm-serving, vllm, sglang, triton, agents]
@@ -488,7 +488,7 @@ Stepping back from both the model-adaptation study <a href="#ref-1">[1]</a> and 
     <button type="button" class="blog-cite-btn" data-copy-target="blog-post-bibtex">Copy BibTeX</button>
   </div>
   <pre id="blog-post-bibtex">@misc{chen2026attunerservingblog,
-  title        = {Bringing ATTUNER to Stock vLLM and SGLang: From a 0.18x Regression to 1.68x Full-Suite Speedup},
+  title        = {Bringing ATTUNER to Stock vLLM and SGLang: Recomputation-Free KV Reuse in Practice},
   author       = {Xinghao Chen},
   year         = {2026},
   month        = {December},
