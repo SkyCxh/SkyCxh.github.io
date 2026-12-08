@@ -1,0 +1,469 @@
+---
+layout: post
+title: "Bringing ATTUNER to Stock vLLM and SGLang: From 0.18× Regression to 12/12 Full-Suite Speedup"
+date: 2026-12-08 17:00:00 +0800
+description: "Systems lessons, Triton kernel optimizations, full 6-dataset dual-engine benchmarks, and future directions for recomputation-free Position-Independent KV Caching."
+tags: [kv-cache, llm-serving, vllm, sglang, triton, agents]
+categories: [systems, research]
+related_posts: false
+---
+
+<style>
+  .blog-lang-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 10px 14px;
+    margin: 0 0 24px;
+    border: 1px solid var(--global-divider-color, #e2e8f0);
+    border-radius: 10px;
+    background: var(--global-card-bg-color, #f8fafc);
+    font-size: 0.9rem;
+  }
+  .blog-lang-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: 0.85rem;
+  }
+  .blog-lang-toggle {
+    display: inline-flex;
+    padding: 3px;
+    border-radius: 999px;
+    border: 1px solid var(--global-divider-color, #cbd5e1);
+    background: var(--global-bg-color, #ffffff);
+  }
+  .blog-lang-btn {
+    border: 0;
+    border-radius: 999px;
+    padding: 4px 14px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    background: transparent;
+    color: var(--global-text-color-light, #64748b);
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .blog-lang-btn[aria-pressed="true"] {
+    background: #176fa3;
+    color: #ffffff;
+  }
+  .blog-callout {
+    padding: 16px 20px;
+    margin: 20px 0 26px;
+    border-left: 4px solid #176fa3;
+    border-radius: 0 8px 8px 0;
+    background: var(--global-card-bg-color, #f8fafc);
+  }
+  .blog-callout-warn {
+    border-left-color: #d97706;
+  }
+  .blog-figure {
+    margin: 26px 0;
+    text-align: center;
+  }
+  .blog-figure img {
+    width: 100%;
+    height: auto;
+    border-radius: 10px;
+    border: 1px solid var(--global-divider-color, #e2e8f0);
+    background: #ffffff;
+  }
+  .blog-figure figcaption {
+    margin-top: 10px;
+    font-size: 0.86rem;
+    line-height: 1.55;
+    color: var(--global-text-color-light, #64748b);
+    text-align: left;
+  }
+  .blog-table-wrap {
+    overflow-x: auto;
+    margin: 18px 0 24px;
+  }
+  .blog-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+  }
+  .blog-table th,
+  .blog-table td {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--global-divider-color, #e2e8f0);
+    white-space: nowrap;
+  }
+  .blog-table th {
+    font-weight: 600;
+    text-align: left;
+    background: var(--global-card-bg-color, #f8fafc);
+  }
+  .blog-table .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .blog-table .win {
+    color: #0f766e;
+    font-weight: 700;
+  }
+  html[data-theme="dark"] .blog-table .win {
+    color: #5eead4;
+  }
+  .blog-refs {
+    padding-left: 20px;
+    font-size: 0.88rem;
+    line-height: 1.65;
+  }
+  .blog-refs li {
+    margin-bottom: 8px;
+  }
+</style>
+
+<div class="blog-lang-bar" role="region" aria-label="Language switcher and links">
+  <div class="blog-lang-links">
+    <a href="https://arxiv.org/abs/2609.36722" target="_blank" rel="noopener noreferrer">Paper · arXiv:2609.36722</a>
+    <span>·</span>
+    <a href="https://github.com/EIT-NLP/Agentic-Context-KV-Reuse" target="_blank" rel="noopener noreferrer">Code · GitHub</a>
+    <span>·</span>
+    <a href="https://skycxh.github.io/attuner-project-page/" target="_blank" rel="noopener noreferrer">Project Page</a>
+    <span>·</span>
+    <a href="https://github.com/EIT-NLP/Agentic-Context-KV-Reuse/blob/main/docs/SERVING.md" target="_blank" rel="noopener noreferrer">Serving Guide</a>
+  </div>
+  <div class="blog-lang-toggle" role="group" aria-label="Article language">
+    <button type="button" class="blog-lang-btn" data-set-lang="en" aria-pressed="true">English</button>
+    <button type="button" class="blog-lang-btn" data-set-lang="zh" aria-pressed="false">简体中文</button>
+  </div>
+</div>
+
+<!-- ======================================================================= -->
+<!-- ENGLISH VERSION (PRIMARY)                                               -->
+<!-- ======================================================================= -->
+<div class="lang-pane" data-lang="en" markdown="1">
+
+<div class="blog-callout" markdown="1">
+<strong>TL;DR.</strong> We integrated <strong>ATTUNER</strong> <a href="#ref-1">[1]</a>—recomputation-free Position-Independent KV Caching—directly into stock <strong>vLLM 0.34</strong> <a href="#ref-2">[2]</a> and stock <strong>SGLang 1.0</strong> <a href="#ref-3">[3]</a> using a single shared <code>ArtifactKVStore</code>. On <code>Qwen3-4B</code>, single-request 8K TTFT speeds up by <strong>9.47× on vLLM</strong> and <strong>9.49× on SGLang</strong>—reaching <strong>29.01×</strong> on warm L1 RadixCache hits—with zero decode overhead, while 6-dataset macro accuracy across 5,914 examples agrees between engines within <strong>0.02%</strong>. Yet our first continuous-batching run delivered a brutal surprise: <strong>vLLM PIC was slower than Full Attention on all 6 datasets</strong>, collapsing to <code>0.18×</code> on MuSiQue. Fixing three systems bottlenecks—a <strong>single-kernel fused Triton KV scatter</strong>, <strong>half-RAM token-first pinned DMA</strong>, and <strong>L1 GPU prefix + L2 PIC synergy</strong>—flipped the scoreboard to <strong>12/12 wins across both engines</strong>, delivering <strong>1.67× on vLLM</strong> and <strong>1.68× on SGLang</strong> overall on L4 and up to <strong>2.39×</strong> on BigCodeBench.
+</div>
+
+## 1. Why PIC Needs Both 0%-Recompute Quality and a Production Data Plane
+
+Modern LLM agents rarely send static prompts. Across retrieval-augmented generation, multi-skill coding agents like BigCodeBench, and long-term memory systems, every request dynamically assembles reusable context artifacts—documents, tool specifications, skills, or memory snippets—in changing combinations and orders.
+
+Conventional prefix caching, including vLLM Automatic Prefix Caching <a href="#ref-2">[2]</a> and SGLang RadixAttention <a href="#ref-3">[3]</a>, only reuses a **strictly identical leading prefix**. Reorder two documents or prepend a new task instruction, and the entire GPU prefix cache misses.
+
+**Position-Independent Caching (PIC)** removes this constraint by pre-computing each artifact's KV cache independently from local position `0` and assembling arbitrary subsets online. At the cluster control plane, recent systems work such as **Nebula** <a href="#ref-8">[8]</a> elevates PIC to a first-class citizen alongside prefix caching through optimistic accounting, ghost-hit PC/PIC capacity partitioning, and unified prefill-time routing.
+
+Yet on the **single-node serving data plane** and the **model quality layer**, running PIC inside production vLLM or SGLang still hits two stubborn walls:
+
+1. **Quality degradation vs. online recomputation.** Naive PIC severs cross-artifact causal attention, causing steep accuracy drops on multi-hop QA like MuSiQue, multi-skill math like CHAMP, and code synthesis like BigCodeBench. Inference-time repair methods such as **CacheBlend** <a href="#ref-4">[4]</a> and **EPIC** <a href="#ref-5">[5]</a> recover quality by recomputing 10%–20% of cached tokens online, while cache-side methods like **APE** <a href="#ref-6">[6]</a> and **KVLink** <a href="#ref-7">[7]</a> alter attention or rewrite cached representations. **ATTUNER** <a href="#ref-1">[1]</a> takes a cleaner route: it trains a lightweight query-projection LoRA <a href="#ref-11">[11]</a> on `q_proj` with `rank=8, alpha=16` while keeping offline artifact KV **100% frozen from the unmodified base model**. Because offline caches never change and require **0% recomputation**, the exact same KV store serves both **Merged HF weights** with zero decode overhead and **Single-Engine Dynamic PEFT LoRA**.
+2. **Research TTFT ≠ continuous-batching throughput.** A `9.5×` single-request TTFT speedup in an isolated script does not guarantee end-to-end throughput gains under continuous batching inside vLLM or SGLang. As we learned the hard way, host memory layout, pinned-slice contiguity, and Python kernel-launch overhead can silently erase every millisecond saved from skipping prefill.
+
+<figure class="blog-figure">
+  <img src="/assets/img/blog/attuner-serving/architecture-stack.svg" alt="Three-layer PIC serving stack across cluster control plane, stock vLLM and SGLang single-node data plane, and ATTUNER model layer" data-zoomable />
+  <figcaption><strong>Figure 1. Three-layer separation of concerns.</strong> Our single-node dual-engine data plane, <code>attuner.serving</code>, and the 0%-recompute ATTUNER model layer <a href="#ref-1">[1]</a> sit beneath—and compose orthogonally with—cluster-level PIC schedulers such as Nebula <a href="#ref-8">[8]</a> and tiered KV stores such as LMCache <a href="#ref-9">[9]</a>. Offline base-model KV in <code>ArtifactKVStore</code> is 100% interchangeable between stock vLLM and stock SGLang.</figcaption>
+</figure>
+
+## 2. Integrating Into Stock vLLM and SGLang Without Maintaining Engine Forks
+
+Because ATTUNER modifies only `q_proj` online and leaves attention kernels, RoPE, and offline KV caches untouched, we can run directly on **stock vLLM and stock SGLang** without maintaining custom engine forks—inheriting official FlashInfer, PagedAttention, RadixAttention, and CUDA Graph optimizations for free.
+
+- **Stock vLLM >= 0.34** exposes an official `KVConnectorBase_V1` plugin lifecycle—`get_num_new_matched_tokens`, `update_state_after_alloc`, `build_connector_meta`, and `start_load_kv`—which our `AttunerPICConnector` implements directly.
+- **Stock SGLang >= 1.0** constructs `UnifiedRadixCache` inside `kv_cache_builder.build_kv_cache`, which we attach via a lightweight `sitecustomize.py` runtime hook in `AttunerPICRadixCache`.
+
+Bringing SGLang 1.0 from a toy mock to real GQA on `Qwen3-4B`, which uses 32 query heads and 8 KV heads, exposed two undocumented runtime gotchas:
+
+1. **Q-only LoRA triggers `KeyError: v_proj.lora_A.weight` in SGLang 1.0.** Stock `LoRAAdapter.normalize_qkv_proj` assumes that whenever `q_proj` is targeted, `v_proj` must also exist and uses `zeros_like(weights[v_name])` when `k_proj` is absent. Because ATTUNER adapts *only* `q_proj`, stock SGLang crashes on load. Our hook reads `self.base_hf_config` and synthesizes an exact GQA-ratio zero `v_proj` via `kv_dim = q_out * num_kv_heads // num_q_heads`, so a single exported PEFT directory runs identically across HuggingFace, vLLM, and SGLang.
+2. **`UnifiedRadixCache` uses `__slots__` and frees overlapping slots internally.** SGLang 1.0's `UnifiedRadixCache` blocks dynamic `__class__` reassignment and already frees overlapping prefix slots inside `tree_core._apply_cache_actions` during `insert()`. We store per-instance state in a `weakref.finalize`-cleaned registry and guard manual `free()` calls with `hasattr(cache, "tree_core")` to avoid double-free `StateCheckError` failures.
+
+## 3. The Plot Twist: 9.5× Faster at 8K Single-Request, Yet 0.18× on Continuous Batching
+
+On single-request long-context scaling with `Qwen3-4B` Merged on NVIDIA L4 24GB, warm-L2 pinned RAM looked textbook right out of the gate:
+
+<figure class="blog-figure">
+  <img src="/assets/img/blog/attuner-serving/l4-8k-scaling.svg" alt="Single-request TTFT scaling from 512 to 8192 tokens on NVIDIA L4 24GB" data-zoomable />
+  <figcaption><strong>Figure 2. Single-request TTFT scaling on NVIDIA L4 24GB for <code>Qwen3-4B</code> Merged with 24 online query tokens.</strong> Full prefill grows super-linearly to <code>1674.4 ms</code> on vLLM and <code>1631.1 ms</code> on SGLang at 8K, whereas PIC + ATTUNER Warm-L2 stays at <code>176.8 ms</code> — <strong>9.47×</strong> — and <code>171.9 ms</code> — <strong>9.49×</strong>, saving ~1.50 s per request with zero decode TPOT overhead at <code>37.6–38.0 ms/tok</code>. SGLang Warm-L1 GPU RadixCache hits drop further to <strong>56.2 ms</strong>, a <strong>29.01×</strong> speedup.</figcaption>
+</figure>
+
+Then we ran the **full 6-dataset official benchmark suite—5,914 examples—under continuous batching (`bs=0`)** on NVIDIA A100-40GB. The outcome was a wake-up call:
+
+- **Quality was rock-solid.** Across all 5,914 examples, vLLM and SGLang macro averages differed by just **0.02%**—`64.23%` vs. `64.21%`—with BigCodeBench matching to the exact task at `274/667` or `41.08%` on both engines, and MuSiQue recovering **+9.1 to +9.8 F1** over naive PIC.
+- **Throughput was badly inverted on vLLM.** While SGLang already beat Full on 5 of 6 datasets, including `2.15×` on BigCodeBench, **vLLM PIC was slower than Full Attention on all 6 datasets**. BigCodeBench regressed to `350.0 s` vs. `326.7 s` for Full—just `0.93×`—and MuSiQue collapsed to `437.8 s` vs. `77.1 s`, an astonishing **`0.18×`** regression! Even SGLang slowed down on MuSiQue at `181.1 s` vs. `82.8 s`.
+
+### Root-Cause Autopsy: Three Hidden Systems Bottlenecks
+
+Profiling exposed three compounding bottlenecks that single-request microbenchmarks completely masked:
+
+1. **Bottleneck #1 — Python 36-Layer Scatter Launch Storm.** Our prototype copied each span into GPU blocks with a Python `for layer_idx in range(36)` loop: 36 indexed writes per span on vLLM and 72 `index_copy_` calls on SGLang. At 8K single-request, ~2 ms of Python dispatch disappears next to 1.6 s of prefill. On MuSiQue—2,417 short multi-document prompts totaling ~7,250 spans—that loop fired **260,000 to 520,000 tiny GPU kernels** directly on the critical worker thread.
+2. **Bottleneck #2 — 2× Host RAM Waste + The Non-Contiguous Pinned-Slice Trap.** Keeping both raw `[L, 2, T, H_kv, D]` and packed `[L, T, H_kv, 2*D]` copies doubled host memory usage, pushing MuSiQue shards past the 32 GB RAM budget and causing constant disk `torch.load` and `pin_memory()` thrashing. Even subtler: **slicing a layer-first `[L, T, H_kv, 2*D]` pinned tensor along the token axis (`dim=1`) creates a non-contiguous view.** When PyTorch runs `.to("cuda", non_blocking=True)` on a non-contiguous pinned CPU tensor, it silently allocates a brand-new **unpinned** `.contiguous()` CPU buffer and falls back to **synchronous pageable H2D transfer**.
+3. **Bottleneck #3 — Disabled vLLM L1 Prefix Caching.** SGLang's `UnifiedRadixCache` naturally served repeated skill and system prefixes from L1 GPU memory at 0 ms H2D cost, whereas our initial vLLM runner set `enable_prefix_caching=False`, forcing every request back through L2 PCIe DMA.
+
+## 4. Three Systems Fixes & Step-by-Step A100 Ablation
+
+We addressed each bottleneck with a focused, verifiable systems change:
+
+### Fix 1: Single-Kernel Fused Triton KV Scatter
+In `triton_kv_kernels.py` <a href="#ref-10">[10]</a>, `VLLMScatterPlan` for vLLM's 4D `b_h_n_2d` blocks and `SGLangScatterPlan` for SGLang's split `k_buffer / v_buffer` cache per-layer GPU base pointers once and launch **one fused Triton kernel** with `grid=(T, L)` across all 36 layers and 8 KV heads. Every length is verified **100% bitwise identical** via `torch.equal` against the PyTorch reference, backed by per-layer pointer/stride/dtype validation and automatic PyTorch fallback.
+
+### Fix 2: Half-RAM Token-First Pinned DMA & GPU-Side Slicing
+In `kv_store.py`, `pack_mode="packed"` drops the redundant raw copy—cutting host RAM by **50%**—and transposes pinned CPU tensors to **token-first `[T, L, H_kv, 2*D]`**. With tokens on the outermost axis, *any* `[lo:hi]` slice from L1 prefix skipping or block alignment stays **100% contiguous and pinned**, preserving true async PCIe DMA. On SGLang's split `[L, 2, T, H_kv, D]` layout, we actually caught the non-contiguous pinned-slice regression live—BigCodeBench slowed from `140.2 s` to `187.2 s` when slicing mid-span on CPU. Transferring the contiguous pinned span to GPU and taking a **zero-copy GPU slice** `gpu_full[:, :, local_lo:local_hi]` preserved full DMA bandwidth while strictly protecting shared `[0, start_token)` prefix slots.
+
+### Fix 3: L1 GPU Prefix Cache + L2 PIC Synergy
+In `AttunerPICConnector`, we enabled `enable_prefix_caching=True`, tracked `start_token = num_computed_tokens`, skipped `[0, start_token)` during L2 scatter, and batched multi-request block-index construction into a single GPU tensor per forward step.
+
+<figure class="blog-figure">
+  <img src="/assets/img/blog/attuner-serving/triton-and-ablation.svg" alt="Panel A: A100 Triton scatter microbenchmark across 512 to 8192 tokens; Panel B: BigCodeBench step-by-step wall-time ablation" data-zoomable />
+  <figcaption><strong>Figure 3. Microbenchmark and ablation on NVIDIA A100-SXM4-40GB.</strong> <em>Left:</em> Fused Triton scatter cuts kernel latency by <strong>5.15×–3.35×</strong> on vLLM and <strong>7.73×–2.05×</strong> on SGLang, reaching <strong>~1.29 TB/s HBM2</strong> at 8K with 100% bitwise parity. <em>Right:</em> On full BigCodeBench with 667 tasks, Triton + Half-RAM Token-First alone flips vLLM PIC from <code>350.0 s</code> to <code>260.7 s</code>—already <strong>1.25× faster than Full</strong> even with L1 off—and adding L1 prefix synergy reaches <strong>160.5 s</strong>, or <strong>2.04× vs. Full</strong> and <strong>2.18× vs. old PIC</strong>. On RAM-resident MuSiQue Shard 0 with 805 tasks, vLLM drops to <strong>13.81 s</strong>, roughly <code>10.6×</code> faster than our old shard average.</figcaption>
+</figure>
+
+## 5. Final Full-Suite Scoreboard Across All 6 Official Datasets
+
+Re-running all 6 official datasets—5,914 examples under `bs=0` continuous batching, 100% RAM-resident—on the same NVIDIA L4 24GB GPU turned a lopsided prototype into **12/12 end-to-end throughput wins across both engines**:
+
+<figure class="blog-figure">
+  <img src="/assets/img/blog/attuner-serving/l4-6dataset-throughput.svg" alt="Full 6-dataset continuous-batching E2E throughput speedup on NVIDIA L4 24GB showing 12 out of 12 wins across vLLM and SGLang" data-zoomable />
+  <figcaption><strong>Figure 4. Full 6-dataset continuous-batching E2E throughput on NVIDIA L4 24GB across 5,914 examples.</strong> Both engines beat Full Attention on all 6 datasets, achieving <strong>1.67×</strong> total speedup on vLLM—from <code>5952.5 s</code> down to <code>3570.8 s</code>—and <strong>1.68×</strong> on SGLang—from <code>6328.1 s</code> down to <code>3770.9 s</code>. Even on TheoremQA and MedCalc-Bench, where PIC+ATTUNER generates 8%–12% more decode tokens than Full, net wall time still improves across both engines.</figcaption>
+</figure>
+
+### Official Cross-Engine Quality Parity on A100-40GB
+
+<div class="blog-table-wrap">
+<table class="blog-table">
+  <thead>
+    <tr>
+      <th>Dataset (n)</th>
+      <th>Metric</th>
+      <th class="num">Full · vLLM / SGLang</th>
+      <th class="num">Naive PIC · 0% recomp.</th>
+      <th class="num">PIC + ATTUNER · vLLM / SGLang</th>
+      <th class="num">Gain vs. PIC</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>MuSiQue</strong> (2,417)</td><td>F1</td><td class="num">61.4 / 61.0</td><td class="num">49.3 / 48.7</td><td class="num"><strong>58.4 / 58.5</strong> · 47.0 EM</td><td class="num win">+9.1 / +9.8</td></tr>
+    <tr><td><strong>BigCodeBench</strong> (667)</td><td>pass@1</td><td class="num">44.23 / 44.53</td><td class="num">39.28 / 39.43</td><td class="num"><strong>41.08 / 41.08</strong> · 274/667</td><td class="num win">+1.80 / +1.65</td></tr>
+    <tr><td><strong>CHAMP</strong> (223)</td><td>Acc</td><td class="num">69.51 / 65.92</td><td class="num">62.33 / 62.33</td><td class="num"><strong>67.26 / 66.82</strong></td><td class="num win">+4.93 / +4.48</td></tr>
+    <tr><td><strong>MedCalc-Bench</strong> (1,100)</td><td>Acc</td><td class="num">58.36 / 59.09</td><td class="num">69.27 / 68.45</td><td class="num"><strong>66.18 / 66.82</strong></td><td class="num">+7.7–7.8 vs. Full</td></tr>
+    <tr><td><strong>LogicBench</strong> (760)</td><td>Acc</td><td class="num">86.05 / 84.87</td><td class="num">86.32 / 85.26</td><td class="num"><strong>85.26 / 85.13</strong></td><td class="num">matches Full</td></tr>
+    <tr><td><strong>TheoremQA</strong> (747)</td><td>Acc</td><td class="num">71.35 / 70.95</td><td class="num">69.48 / 67.47</td><td class="num"><strong>67.20 / 66.93</strong></td><td class="num">-2.28 / -0.54</td></tr>
+    <tr><td><strong>6-Dataset Macro Avg</strong></td><td><strong>Avg</strong></td><td class="num"><strong>65.15 / 64.39</strong></td><td class="num"><strong>62.66 / 61.94</strong></td><td class="num"><strong>64.23 / 64.21</strong></td><td class="num win">0.02% engine diff</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="blog-callout blog-callout-warn" markdown="1">
+<strong>Benchmark Scope &amp; Practical Tradeoffs.</strong> First, in Figure 4, <code>Full</code> disables L1 prefix caching to match the paper's full-recompute baseline, while <code>PIC+ATTUNER</code> enables L1+L2 synergy; Figure 3 isolates the pure L2 PIC gain of <code>1.25×</code> with L1 off from the <code>2.04×</code> L1+L2 total. Second, to inject a single contiguous prefix into stock engines without multi-turn scheduler splits, short inter-artifact separator tokens—typically 1–4 tokens on multi-artifact prompts—are cached independently, and vLLM aligns injection to <code>block_size=16</code>, recomputing at most 15 tail tokens while SGLang with <code>page_size=1</code> has zero tail. Finally, for Single-Engine Dynamic PEFT LoRA on L4, SGLang's SGMV kernel adds only <code>+0.4 ms/tok</code>—reaching <code>2.06×</code> on 8K E2E-32, within 1.1% of Merged—whereas vLLM's un-tuned default Punica config adds <code>+2.5 ms/tok</code>, making SGLang especially strong when one engine must both populate cold base caches and serve online LoRA queries.
+</div>
+
+## 6. Key Engineering Insights & Future Outlook
+
+Stepping back from both the model-adaptation study <a href="#ref-1">[1]</a> and this serving sprint, four lessons and next steps stand out:
+
+1. **Single-request TTFT hides continuous-batching bottlenecks.** Had we stopped after the `9.5×` 8K TTFT plot, we would never have caught that 36-layer Python scatter loops and 2× RAM duplication turned vLLM into a `0.18×` regression on short multi-document queries. End-to-end continuous-batching benchmarks across diverse prompt and output lengths are non-negotiable.
+2. **Memory layout is a first-order PCIe DMA primitive.** Never slice a pinned CPU tensor along a non-leading axis before async H2D transfer. Moving from `[L, T, H_kv, 2*D]` to token-first `[T, L, H_kv, 2*D]` cut host RAM in half and eliminated silent synchronous pageable copies in one stroke.
+3. **Working with stock engines sharpens connector contracts.** Staying on stock vLLM V1 and SGLang 1.0 made cross-engine parity (`0.02%`) and KV store sharing effortless, while surfacing subtle production edge cases—chunked-prefill save completion, preemption block-table resets, eviction re-matching, and GQA Q-only LoRA normalization—that every serious KV connector must handle cleanly.
+4. **Four promising directions ahead:**
+   - **Composing 0%-Recompute Execution with Distributed Cluster PIC Schedulers:** Pairing `attuner.serving` and our Triton data plane with cluster-level PIC controllers like Nebula <a href="#ref-8">[8]</a> and tiered KV stores like LMCache <a href="#ref-9">[9]</a> to combine high cluster hit rates, 0% recomputation, and near-Full accuracy.
+   - **Tensor-Parallel `TP > 1` & Disaggregated Prefill-Decode Sharding:** Extending `ArtifactKVStore` and our Triton scatter kernels to shard KV heads cleanly across TP ranks and stream pre-computed artifact KV over RDMA or NVLink into dedicated decode pools.
+   - **Quantized Artifact KV Reuse with Query Adaptation:** Quantizing stored artifact KV to `FP8` or `INT4` can cut host RAM and PCIe transfer time by another 2×–4×; because ATTUNER learns how online queries read a frozen cache, co-adapting query projections to quantized frozen KV is a compelling recomputation-free path.
+   - **Multi-Tenant Agent Skill & Memory Libraries:** As agent frameworks accumulate thousands of reusable skills and long-term memories, pairing frozen base-model KV banks with lightweight shared or domain-specific query adapters enables near-instant context composition across tenants.
+
+## References
+
+<ol class="blog-refs">
+  <li id="ref-1"><strong>ATTUNER:</strong> X. Chen, J. Dong, C. Ke, C. T. Leong, H. Sun, K. Chen, S. An, R. Qiao, X. Sun, W. Li, and X. Shen. <em>ATTUNER: Recomputation-Free Agentic Context KV Reuse</em>. <a href="https://arxiv.org/abs/2609.36722" target="_blank" rel="noopener noreferrer">arXiv:2609.36722</a>, 2026.</li>
+  <li id="ref-2"><strong>vLLM / PagedAttention:</strong> W. Kwon, Z. Li, S. Zhuang, Y. Sheng, L. Zheng, C. H. Yu, J. E. Gonzalez, H. Zhang, and I. Stoica. <em>Efficient Memory Management for Large Language Model Serving with PagedAttention</em>. SOSP 2023, <a href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener noreferrer">arXiv:2309.06180</a>.</li>
+  <li id="ref-3"><strong>SGLang / RadixAttention:</strong> L. Zheng, L. Yin, Z. Xie, C. Sun, J. Huang, C. H. Yu, S. Cao, C. Kozyrakis, I. Stoica, J. E. Gonzalez, C. Barrett, and Y. Sheng. <em>SGLang: Efficient Execution of Structured Language Model Programs</em>. NeurIPS 2024, <a href="https://arxiv.org/abs/2312.07104" target="_blank" rel="noopener noreferrer">arXiv:2312.07104</a>.</li>
+  <li id="ref-4"><strong>CacheBlend:</strong> J. Yao, H. Li, Y. Liu, S. Ray, Y. Cheng, Q. Zhang, K. Du, S. Lu, and J. Jiang. <em>CacheBlend: Fast Large Language Model Serving for RAG with Cached Knowledge Fusion</em>. EuroSys 2025, <a href="https://arxiv.org/abs/2405.16444" target="_blank" rel="noopener noreferrer">arXiv:2405.16444</a>.</li>
+  <li id="ref-5"><strong>EPIC:</strong> J. Hu, W. Huang, H. Wang, W. Wang, T. Hu, Q. Zhang, H. Feng, X. Chen, Y. Shan, and T. Xie. <em>EPIC: Efficient Position-Independent Context Caching for Serving Large Language Models</em>. ICML 2025, <a href="https://arxiv.org/abs/2410.15332" target="_blank" rel="noopener noreferrer">arXiv:2410.15332</a>.</li>
+  <li id="ref-6"><strong>APE:</strong> X. Yang, T. Chen, and B. Chen. <em>APE: Faster and Longer Context-Augmented Generation via Adaptive Parallel Encoding</em>. ICLR 2025, <a href="https://arxiv.org/abs/2502.05431" target="_blank" rel="noopener noreferrer">arXiv:2502.05431</a>.</li>
+  <li id="ref-7"><strong>KVLink:</strong> J. Yang, B. Li, X. Chen, et al. <em>KVLink: Accelerating Large Language Models via Efficient KV Cache Reuse</em>. NeurIPS 2025, <a href="https://arxiv.org/abs/2502.16002" target="_blank" rel="noopener noreferrer">arXiv:2502.16002</a>.</li>
+  <li id="ref-8"><strong>Nebula:</strong> <em>Nebula: Enabling Position-Independent Caching as a First-Class Citizen in Distributed LLM Serving</em>. <a href="https://arxiv.org/abs/2611.09474" target="_blank" rel="noopener noreferrer">arXiv:2611.09474</a>, 2026.</li>
+  <li id="ref-9"><strong>LMCache:</strong> Y. Cheng, J. Yao, K. Du, et al. <em>LMCache: An Efficient KV Cache Layer for Enterprise-Scale LLM Inference</em>. <a href="https://github.com/LMCache/LMCache" target="_blank" rel="noopener noreferrer">github.com/LMCache/LMCache</a>, 2024–2025.</li>
+  <li id="ref-10"><strong>Triton:</strong> P. Tillet, H. T. Kung, and D. Cox. <em>Triton: An Intermediate Language and Compiler for Tiled Neural Network Computations</em>. MAPL 2019.</li>
+  <li id="ref-11"><strong>LoRA:</strong> E. J. Hu, Y. Shen, P. Wallis, Z. Allen-Zhu, Y. Li, S. Wang, L. Wang, and W. Chen. <em>LoRA: Low-Rank Adaptation of Large Language Models</em>. ICLR 2022, <a href="https://arxiv.org/abs/2106.09685" target="_blank" rel="noopener noreferrer">arXiv:2106.09685</a>.</li>
+</ol>
+
+</div>
+
+<!-- ======================================================================= -->
+<!-- SIMPLIFIED CHINESE VERSION (OPTIONAL TOGGLE)                            -->
+<!-- ======================================================================= -->
+<div class="lang-pane" data-lang="zh" hidden markdown="1">
+
+<div class="blog-callout" markdown="1">
+<strong>核心摘要：</strong>我们将零重算的位置无关 KV 复用方案 <strong>ATTUNER</strong> <a href="#ref-zh-1">[1]</a> 直接接入官方原版 <strong>vLLM 0.34</strong> <a href="#ref-zh-2">[2]</a> 与 <strong>SGLang 1.0</strong> <a href="#ref-zh-3">[3]</a>，双引擎共享同一套引擎无关的 <code>ArtifactKVStore</code>。在 <code>Qwen3-4B</code> 上，单请求 8K TTFT 在 vLLM 上提速 <strong>9.47×</strong>，在 SGLang 上提速 <strong>9.49×</strong>、热 L1 命中更达 <strong>29.01×</strong>，且解码零额外开销；6 个官方论文测试集共 5,914 条样本的双引擎宏平均精度仅差 <strong>0.02%</strong>。但真正拉到高并发连续批处理时，首版原型却出现惊人反转：<strong>vLLM PIC 在全部 6 个数据集上都慢于 Full Attention</strong>，MuSiQue 甚至跌至 <code>0.18×</code>。解决三大系统瓶颈——<strong>单核融合 Triton KV Scatter</strong>、<strong>半内存 Token-First 锁页 DMA</strong> 与 <strong>L1 GPU 前缀缓存 + L2 PIC 协同</strong>——后，双引擎在同卡全量 6 集上实现 <strong>12/12 全面反超</strong>，L4 总耗时分别加速 <strong>1.67×</strong> 与 <strong>1.68×</strong>，BigCodeBench 最高达 <strong>2.39×</strong>。
+</div>
+
+## 一、为什么 PIC 需要同时补齐“0% 重算精度层”与“单机生产执行面”？
+
+在 RAG、多技能代码生成（如 BigCodeBench）与长期记忆对话中，每次请求的 Prompt 往往由若干可复用的上下文片段——文档、工具说明、技能或记忆——按动态组合与顺序拼装而成。传统前缀缓存，如 vLLM Automatic Prefix Caching <a href="#ref-zh-2">[2]</a> 与 SGLang RadixAttention <a href="#ref-zh-3">[3]</a>，严格要求**连续相同的前缀**；只要文档顺序互换，或前方插入新的系统指令，前缀缓存就会全线失效。
+
+**位置无关缓存（PIC）** 允许每段上下文从局部位置 `0` 离线预计算一次 KV 缓存，在线按需任意拼接复用。近期分布式系统工作如 **Nebula** <a href="#ref-zh-8">[8]</a> 已在集群控制面将 PIC 提升为与前缀缓存并列的一等公民，通过乐观记账、Ghost-Hit 容量配比与统一 prefill 耗时模型解决多机路由。
+
+但在**单节点生产引擎执行面**与**模型质量层**，把 PIC 真正推进线上 vLLM 或 SGLang 仍有两座硬骨头要翻：
+
+1. **质量退化与在线重算的矛盾。** 裸 PIC 切断了跨段因果注意力，在多跳推理 MuSiQue、复杂数学 CHAMP 与代码生成 BigCodeBench 上显著掉点。推理期修补方案如 **CacheBlend** <a href="#ref-zh-4">[4]</a> 与 **EPIC** <a href="#ref-zh-5">[5]</a> 需在线重算 10%–20% 的 token；缓存侧方案如 **APE** <a href="#ref-zh-6">[6]</a> 与 **KVLink** <a href="#ref-zh-7">[7]</a> 则会改动注意力或重写缓存表征。**ATTUNER** <a href="#ref-zh-1">[1]</a> 仅对在线查询投影 `q_proj` 训练轻量的 LoRA <a href="#ref-zh-11">[11]</a>，配置为 `rank=8, alpha=16`，而离线 Artifact KV **100% 保持原底座模型冻结**。正因离线缓存不变且 **0% 重算**，同一份 KV 库既能服务零解码开销的 **Merged HF 合并权重**，也能服务 **单引擎动态 PEFT LoRA**。
+2. **单请求 TTFT 快不等于高并发端到端吞吐快。** 研究脚本里的 `9.5×` 单请求 TTFT 加速并不会自动转化为 vLLM 或 SGLang 连续批处理下的全量提速——主机内存布局、锁页张量连续性与 Python 核启动风暴，完全可能把省下来的 prefill 时间全部吃掉。
+
+<figure class="blog-figure">
+  <img src="/assets/img/blog/attuner-serving/architecture-stack.svg" alt="三层架构：集群控制面、原版单节点双引擎数据面与 0% 重算模型层" data-zoomable />
+  <figcaption><strong>图 1. 三层解耦架构。</strong>我们的单节点双引擎数据面 <code>attuner.serving</code> 与 0% 重算模型层 ATTUNER <a href="#ref-zh-1">[1]</a> 位于底层，可与多机集群 PIC 调度控制面如 Nebula <a href="#ref-zh-8">[8]</a> 及分层 KV 存储如 LMCache <a href="#ref-zh-9">[9]</a> 正交叠加；<code>ArtifactKVStore</code> 中的底座 KV 在原版 vLLM 与原版 SGLang 之间 100% 无损互通。</figcaption>
+</figure>
+
+## 二、直接对接原版 vLLM 与 SGLang：无需维护魔改分支
+
+由于 ATTUNER 在线只改 `q_proj`，不碰 Attention 算子、RoPE 或离线 KV，我们可以直接跑在**官方原版 vLLM 与 SGLang** 之上，无需维护魔改引擎分支，完整保留官方的 FlashInfer、PagedAttention、RadixAttention 与 CUDA Graphs。
+
+- **原版 vLLM >= 0.34** 提供了官方插件接口 `KVConnectorBase_V1`，包含 `get_num_new_matched_tokens`、`update_state_after_alloc`、`build_connector_meta` 与 `start_load_kv` 四个阶段，我们的 `AttunerPICConnector` 直接实现该契约。
+- **原版 SGLang >= 1.0** 在 `kv_cache_builder.build_kv_cache` 中构建 `UnifiedRadixCache`，我们通过轻量的 `sitecustomize.py` 运行时 Hook 挂载 `AttunerPICRadixCache`。
+
+在将 SGLang 1.0 真正跑通 GQA 模型 `Qwen3-4B`——32 个 Q 头配 8 个 KV 头——时，我们遇到了两个文档里没写、但一跑必炸的底层细节：
+
+1. **Q-only LoRA 触发 SGLang 1.0 `KeyError: v_proj.lora_A.weight`。** 官方 `LoRAAdapter.normalize_qkv_proj` 假设只要存在 `q_proj` 就必然存在 `v_proj`，并在缺 `k_proj` 时用 `zeros_like(weights[v_name])` 补零；而 ATTUNER 只训练 `q_proj`。我们的 Hook 读取 `self.base_hf_config` 并按精确 GQA 比例 `kv_dim = q_out * num_kv_heads // num_q_heads` 合成零 `v_proj`，让同一份导出的 PEFT 目录在 HF、vLLM、SGLang 三端直接通用。
+2. **`UnifiedRadixCache` 使用 `__slots__` 且内部自动释放重叠槽位。** SGLang 1.0 的 `UnifiedRadixCache` 不允许动态修改 `__class__`，且 `insert()` 内部已由 `tree_core._apply_cache_actions` 释放与已有前缀重叠的槽位。我们改用 `weakref.finalize` 自动清理的实例状态表，并通过 `hasattr(cache, "tree_core")` 防止重复 `free()` 触发 `StateCheckError`。
+
+## 三、反转现场：8K 单请求快了 9.5×，为何高并发全量批处理最初反而慢到 0.18×？
+
+在 NVIDIA L4 24GB 上测试 `Qwen3-4B` Merged 的单请求长上下文扩展时，热 L2 锁页 RAM 的曲线非常漂亮：
+
+<figure class="blog-figure">
+  <img src="/assets/img/blog/attuner-serving/l4-8k-scaling.svg" alt="NVIDIA L4 24GB 上 512 到 8192 token 单请求 TTFT 扩展曲线" data-zoomable />
+  <figcaption><strong>图 2. NVIDIA L4 24GB 上的单请求 TTFT 扩展曲线，模型为 <code>Qwen3-4B</code> Merged，在线问题 24 token。</strong>8K 长度下，Full 预填充在 vLLM 上涨至 <code>1674.4 ms</code>、在 SGLang 上涨至 <code>1631.1 ms</code>，而 PIC + ATTUNER 热 L2 仅需 <code>176.8 ms</code>（<strong>9.47×</strong>）与 <code>171.9 ms</code>（<strong>9.49×</strong>），单请求净省约 1.50 秒且解码 TPOT 保持 <code>37.6–38.0 ms/tok</code> 零额外开销；SGLang 热 L1 GPU 命中更低至 <strong>56.2 ms</strong>，提速 <strong>29.01×</strong>。</figcaption>
+</figure>
+
+**然而，当我们把全部 6 个官方论文测试集——共 5,914 条样本——放上 NVIDIA A100-40GB 跑连续批处理 `bs=0` 时，出现了极富启发性的反差：**
+
+- **质量完全达标。** 双引擎 5,914 条宏平均仅差 **0.02%**，分别为 vLLM `64.23%` 与 SGLang `64.21%`；BigCodeBench 两端精确一致，均为 `274/667` 即 `41.08%`；MuSiQue 相比裸 PIC 恢复 **+9.1 至 +9.8 F1**。
+- **吞吐却在 vLLM 上严重倒挂。** SGLang 在 5 个数据集上已快于 Full，其中 BigCodeBench 达 `2.15×`，但 **vLLM PIC 在全部 6 个数据集上都慢于 Full**——BigCodeBench 落到 `350.0 s` 对比 Full 的 `326.7 s`，仅 `0.93×`；MuSiQue 更是暴跌至 `437.8 s` 对比 `77.1 s`，只剩 **`0.18×`**。SGLang 在 MuSiQue 上同样慢于 Full，为 `181.1 s` 对比 `82.8 s`。
+
+### 深度剖析出的三大系统级真凶
+
+1. **真凶 #1 — Python 36 层循环 `scatter` 的核启动风暴。** 旧版对每段 span 在 Python 里 `for layer_idx in range(36)` 逐层散射写入，vLLM 每段 36 次、SGLang 更是 72 次 `index_copy_`。在 8K 单请求里 2 ms Python 调度微不足道，但在 MuSiQue 共 2,417 条短多文档请求、约 7,250 个 span 的高并发批处理里，累计触发了 **26 万至 52 万次**细碎同步显存写核，直接堵死 worker 线程。
+2. **真凶 #2 — 2× 主机内存冗余与非连续锁页切片陷阱。** 同时缓存 raw `[L, 2, T, H_kv, D]` 与 packed `[L, T, H_kv, 2*D]` 两份拷贝使主机内存翻倍，MuSiQue 分片迅速撞上 32 GB 上限，触发反复磁盘 `torch.load` 与 `pin_memory()` 抖动。更隐蔽的是：**对层优先 `[L, T, H_kv, 2*D]` 锁页张量沿 token 维 `dim=1` 切片会立刻破坏连续性。** PyTorch 对非连续锁页 CPU 张量调用 `.to("cuda", non_blocking=True)` 时，会悄悄在 CPU 新分配一份**非锁页** `.contiguous()` 拷贝，退化为**同步可分页 H2D 传输**。
+3. **真凶 #3 — vLLM 侧关闭了 L1 GPU 前缀缓存。** SGLang 靠 `UnifiedRadixCache` 吃到了高频共享前缀的 0 ms 零拷贝命中，而旧版 vLLM 传了 `enable_prefix_caching=False`，每条请求都硬走一遍 L2 PCIe DMA。
+
+## 四、三刀系统级优化与 A100 逐项消融
+
+### 第一刀：单核融合 Triton KV Scatter
+在 `triton_kv_kernels.py` <a href="#ref-zh-10">[10]</a> 中，`VLLMScatterPlan` 适配 vLLM 4D `b_h_n_2d` 布局，`SGLangScatterPlan` 适配 SGLang 分离 `k_buffer / v_buffer`，二者均将各层显存基址表常驻 GPU，以 `grid=(T, L)` 在**单个 Triton 内核**内完成全部 36 层 × 8 KV Heads 的散射写入。所有长度均与 PyTorch 参考实现通过 `torch.equal` 做到 **100% 逐比特一致**，并内置全层指针、stride 与 dtype 校验及无 Triton 自动回退。
+
+### 第二刀：半内存 Token-First 锁页 DMA 与 GPU 侧零拷贝切片
+在 `kv_store.py` 中，`pack_mode="packed"` 丢弃冗余 raw 拷贝，**立省 50% 主机内存**，并将锁页布局重排为 **Token-First `[T, L, H_kv, 2*D]`**。因为 token 在最外维，任意 `[lo:hi]` 切片无论来自 L1 前缀跳过还是块对齐截断，均 **100% 保持连续且锁页**，彻底消除隐式 CPU 拷贝。在 SGLang 的分离 `[L, 2, T, H_kv, D]` 布局上，我们曾实测抓到 CPU 侧跨 span 切片导致 BigCodeBench 从 `140.2 s` 退化到 `187.2 s`；改为先整块连续 pinned DMA 到 GPU、再在 **GPU 侧零拷贝切片** `gpu_full[:, :, local_lo:local_hi]` 后散射，既保住了满速异步 DMA，又严格保护共享的 `[0, start_token)` 前缀槽位。
+
+### 第三刀：vLLM L1 GPU 前缀缓存 + L2 PIC 协同
+在 `AttunerPICConnector` 中默认开启 `enable_prefix_caching=True`，按 `start_token = num_computed_tokens` 跳过已命中的 L1 前缀块，并在 `start_load_kv` 中将同批次多请求的块索引合并为单次 GPU 索引构建。
+
+<figure class="blog-figure">
+  <img src="/assets/img/blog/attuner-serving/triton-and-ablation.svg" alt="左图：A100 Triton Scatter 微基准；右图：BigCodeBench 逐项消融耗时瀑布图" data-zoomable />
+  <figcaption><strong>图 3. NVIDIA A100-SXM4-40GB 微基准与逐项消融。</strong><em>左图：</em>融合 Triton Scatter 将散射耗时降低 <strong>5.15×–3.35×</strong>（vLLM）与 <strong>7.73×–2.05×</strong>（SGLang），8K 下实测带宽达 <strong>~1.29 TB/s HBM2</strong> 且逐比特一致。<em>右图：</em>在 667 条完整 BigCodeBench 上，仅开 Triton 与半内存 Token-First（关闭 L1）就把 vLLM PIC 从 <code>350.0 s</code> 拉回 <code>260.7 s</code>，已反超 Full <strong>1.25×</strong>；再叠加 L1 前缀协同降至 <strong>160.5 s</strong>，反超 Full <strong>2.04×</strong>、较旧版提速 <strong>2.18×</strong>。全内存驻留的 MuSiQue Shard 0 共 805 条降至 <strong>13.81 s</strong>，较旧版均片快约 <code>10.6×</code>。</figcaption>
+</figure>
+
+## 五、全量 6 个官方测试集最终成绩单
+
+在同一张 NVIDIA L4 24GB 上重跑全部 6 个官方测试集——共 5,914 条样本，`bs=0` 连续批处理，100% 驻留主机内存——双引擎从最初的倒挂彻底逆转为 **12/12 全面端到端正提速**：
+
+<figure class="blog-figure">
+  <img src="/assets/img/blog/attuner-serving/l4-6dataset-throughput.svg" alt="NVIDIA L4 24GB 上 6 数据集连续批处理端到端吞吐加速比，12/12 全面胜出" data-zoomable />
+  <figcaption><strong>图 4. NVIDIA L4 24GB 全量 6 数据集连续批处理端到端吞吐加速，共 5,914 条样本。</strong>双引擎在全部 6 个数据集上均快于 Full Attention，总耗时 vLLM 从 <code>5952.5 s</code> 降至 <code>3570.8 s</code>，加速 <strong>1.67×</strong>；SGLang 从 <code>6328.1 s</code> 降至 <code>3770.9 s</code>，加速 <strong>1.68×</strong>。即便在 TheoremQA 与 MedCalc-Bench 上 PIC+ATTUNER 多生成了 8%–12% 的解码 token，依然实现净端到端提速。</figcaption>
+</figure>
+
+### 双引擎跨全量官方质量精度对齐（NVIDIA A100-40GB）
+
+<div class="blog-table-wrap">
+<table class="blog-table">
+  <thead>
+    <tr>
+      <th>数据集 (n)</th>
+      <th>指标</th>
+      <th class="num">Full · vLLM / SGLang</th>
+      <th class="num">裸 PIC · 0% 重算</th>
+      <th class="num">PIC + ATTUNER · vLLM / SGLang</th>
+      <th class="num">相对裸 PIC 增益</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>MuSiQue</strong> (2,417)</td><td>F1</td><td class="num">61.4 / 61.0</td><td class="num">49.3 / 48.7</td><td class="num"><strong>58.4 / 58.5</strong> · 47.0 EM</td><td class="num win">+9.1 / +9.8</td></tr>
+    <tr><td><strong>BigCodeBench</strong> (667)</td><td>pass@1</td><td class="num">44.23 / 44.53</td><td class="num">39.28 / 39.43</td><td class="num"><strong>41.08 / 41.08</strong> · 274/667</td><td class="num win">+1.80 / +1.65</td></tr>
+    <tr><td><strong>CHAMP</strong> (223)</td><td>Acc</td><td class="num">69.51 / 65.92</td><td class="num">62.33 / 62.33</td><td class="num"><strong>67.26 / 66.82</strong></td><td class="num win">+4.93 / +4.48</td></tr>
+    <tr><td><strong>MedCalc-Bench</strong> (1,100)</td><td>Acc</td><td class="num">58.36 / 59.09</td><td class="num">69.27 / 68.45</td><td class="num"><strong>66.18 / 66.82</strong></td><td class="num">超 Full +7.7–7.8</td></tr>
+    <tr><td><strong>LogicBench</strong> (760)</td><td>Acc</td><td class="num">86.05 / 84.87</td><td class="num">86.32 / 85.26</td><td class="num"><strong>85.26 / 85.13</strong></td><td class="num">与 Full 持平</td></tr>
+    <tr><td><strong>TheoremQA</strong> (747)</td><td>Acc</td><td class="num">71.35 / 70.95</td><td class="num">69.48 / 67.47</td><td class="num"><strong>67.20 / 66.93</strong></td><td class="num">-2.28 / -0.54</td></tr>
+    <tr><td><strong>6 集宏平均</strong></td><td><strong>Avg</strong></td><td class="num"><strong>65.15 / 64.39</strong></td><td class="num"><strong>62.66 / 61.94</strong></td><td class="num"><strong>64.23 / 64.21</strong></td><td class="num win">跨引擎差 0.02%</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="blog-callout blog-callout-warn" markdown="1">
+<strong>评测口径与工程边界说明：</strong>第一，图 4 中的 <code>Full</code> 关闭了 L1 前缀缓存以对齐论文完整重算基线，而 <code>PIC+ATTUNER</code> 开启了 L1+L2 协同；图 3 已将关 L1 时的纯 L2 收益 <code>1.25×</code> 与 L1+L2 总收益 <code>2.04×</code> 清晰拆开。第二，为了在不拆分多轮调度的前提下向原版引擎注入单段连续前缀，多文档间的极短分隔符——通常仅 1–4 token——采用独立缓存，且 vLLM 按 <code>block_size=16</code> 对齐、尾部最多重算 15 token，而 SGLang 在 <code>page_size=1</code> 下无尾部重算。第三，在 L4 单引擎动态 PEFT LoRA 场景下，SGLang SGMV 核仅增加 <code>+0.4 ms/tok</code>，8K E2E-32 达 <code>2.06×</code>、距 Merged 仅差 1.1%；而 vLLM 默认未调优 Punica 核增加 <code>+2.5 ms/tok</code>，因此单引擎兼顾冷建库与在线 LoRA 服务时 SGLang 尤为亮眼。
+</div>
+
+## 六、工程洞察与未来展望
+
+回顾从算法论文 <a href="#ref-zh-1">[1]</a> 到双引擎生产级落地的完整闭环，有四点最核心的体会与后续方向：
+
+1. **单请求 TTFT 容易掩盖高并发系统瓶颈。** 如果停留在 8K 单请求 `9.5×` 的漂亮曲线，我们根本不会发现 36 层 Python 循环和 2× 内存冗余在短多文档高并发下会把 vLLM 拖垮到 `0.18×`。覆盖多种 Prompt 与输出长度分布的连续批处理全量压测不可或缺。
+2. **张量内存布局是 PCIe 异步 DMA 的一等公民。** 永远不要在异步 H2D 之前沿非最外维切片锁页 CPU 张量。将 `[L, T, H_kv, 2*D]` 转为 Token-First `[T, L, H_kv, 2*D]`，一次性同时解决了内存翻倍与隐式同步拷贝两个难题。
+3. **贴合原版引擎开发会倒逼出更扎实的连接器契约。** 坚持不魔改引擎源码让我们轻松拿到 `0.02%` 的跨引擎精度一致与 KV 互通，也暴露了分块 prefill 保存完成判定、抢占换块重置、驱逐重试重匹配、GQA Q-only LoRA 归一化等生产级连接器必须严守的边界。
+4. **未来四个值得深挖的方向：**
+   - **单机零重算执行面与分布式集群 PIC 调度面打通**：将 `attuner.serving` 与 Triton 执行面接入集群级 PIC 路由/配额控制器如 Nebula <a href="#ref-zh-8">[8]</a>，以及分层外部存储如 LMCache <a href="#ref-zh-9">[9]</a>，在多节点生产集群中同时拿满高命中率、0% 重算延迟与近 Full 精度。
+   - **张量并行 `TP > 1` 与预填充-解码分离**：将 `ArtifactKVStore` 与 Triton Scatter 扩展到按 KV Head 切分的 TP 分片及跨机 RDMA / NVLink 流式注入。
+   - **量化离线 KV 复用与查询侧协同适配**：将离线 KV 量化到 `FP8` 或 `INT4` 可再把主机内存占用与 PCIe 搬运耗时压缩 2×–4×；由于 ATTUNER 本质是在学习在线查询如何读取冻结缓存，用查询侧适配器同步吸收 KV 量化误差是非常自然的零重算路径。
+   - **多租户大规模智能体技能与记忆库**：当 Agent 平台沉淀成千上万条共享技能与长期记忆时，底座冻结的公共 KV 银行叠加轻量的共享或分领域查询适配器，有望实现跨租户的毫秒级上下文拼装。
+
+## 参考文献
+
+<ol class="blog-refs">
+  <li id="ref-zh-1"><strong>ATTUNER：</strong>X. Chen, J. Dong, C. Ke, C. T. Leong, H. Sun, K. Chen, S. An, R. Qiao, X. Sun, W. Li, and X. Shen. <em>ATTUNER: Recomputation-Free Agentic Context KV Reuse</em>. <a href="https://arxiv.org/abs/2609.36722" target="_blank" rel="noopener noreferrer">arXiv:2609.36722</a>, 2026.</li>
+  <li id="ref-zh-2"><strong>vLLM / PagedAttention：</strong>W. Kwon, Z. Li, S. Zhuang, Y. Sheng, L. Zheng, C. H. Yu, J. E. Gonzalez, H. Zhang, and I. Stoica. <em>Efficient Memory Management for Large Language Model Serving with PagedAttention</em>. SOSP 2023, <a href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener noreferrer">arXiv:2309.06180</a>.</li>
+  <li id="ref-zh-3"><strong>SGLang / RadixAttention：</strong>L. Zheng, L. Yin, Z. Xie, C. Sun, J. Huang, C. H. Yu, S. Cao, C. Kozyrakis, I. Stoica, J. E. Gonzalez, C. Barrett, and Y. Sheng. <em>SGLang: Efficient Execution of Structured Language Model Programs</em>. NeurIPS 2024, <a href="https://arxiv.org/abs/2312.07104" target="_blank" rel="noopener noreferrer">arXiv:2312.07104</a>.</li>
+  <li id="ref-zh-4"><strong>CacheBlend：</strong>J. Yao, H. Li, Y. Liu, S. Ray, Y. Cheng, Q. Zhang, K. Du, S. Lu, and J. Jiang. <em>CacheBlend: Fast Large Language Model Serving for RAG with Cached Knowledge Fusion</em>. EuroSys 2025, <a href="https://arxiv.org/abs/2405.16444" target="_blank" rel="noopener noreferrer">arXiv:2405.16444</a>.</li>
+  <li id="ref-zh-5"><strong>EPIC：</strong>J. Hu, W. Huang, H. Wang, W. Wang, T. Hu, Q. Zhang, H. Feng, X. Chen, Y. Shan, and T. Xie. <em>EPIC: Efficient Position-Independent Context Caching for Serving Large Language Models</em>. ICML 2025, <a href="https://arxiv.org/abs/2410.15332" target="_blank" rel="noopener noreferrer">arXiv:2410.15332</a>.</li>
+  <li id="ref-zh-6"><strong>APE：</strong>X. Yang, T. Chen, and B. Chen. <em>APE: Faster and Longer Context-Augmented Generation via Adaptive Parallel Encoding</em>. ICLR 2025, <a href="https://arxiv.org/abs/2502.05431" target="_blank" rel="noopener noreferrer">arXiv:2502.05431</a>.</li>
+  <li id="ref-zh-7"><strong>KVLink：</strong>J. Yang, B. Li, X. Chen, et al. <em>KVLink: Accelerating Large Language Models via Efficient KV Cache Reuse</em>. NeurIPS 2025, <a href="https://arxiv.org/abs/2502.16002" target="_blank" rel="noopener noreferrer">arXiv:2502.16002</a>.</li>
+  <li id="ref-zh-8"><strong>Nebula：</strong><em>Nebula: Enabling Position-Independent Caching as a First-Class Citizen in Distributed LLM Serving</em>. <a href="https://arxiv.org/abs/2611.09474" target="_blank" rel="noopener noreferrer">arXiv:2611.09474</a>, 2026.</li>
+  <li id="ref-zh-9"><strong>LMCache：</strong>Y. Cheng, J. Yao, K. Du, et al. <em>LMCache: An Efficient KV Cache Layer for Enterprise-Scale LLM Inference</em>. <a href="https://github.com/LMCache/LMCache" target="_blank" rel="noopener noreferrer">github.com/LMCache/LMCache</a>, 2024–2025.</li>
+  <li id="ref-zh-10"><strong>Triton：</strong>P. Tillet, H. T. Kung, and D. Cox. <em>Triton: An Intermediate Language and Compiler for Tiled Neural Network Computations</em>. MAPL 2019.</li>
+  <li id="ref-zh-11"><strong>LoRA：</strong>E. J. Hu, Y. Shen, P. Wallis, Z. Allen-Zhu, Y. Li, S. Wang, L. Wang, and W. Chen. <em>LoRA: Low-Rank Adaptation of Large Language Models</em>. ICLR 2022, <a href="https://arxiv.org/abs/2106.09685" target="_blank" rel="noopener noreferrer">arXiv:2106.09685</a>.</li>
+</ol>
+
+</div>
+
+<script>
+  (function () {
+    const panes = [...document.querySelectorAll(".lang-pane")];
+    const buttons = [...document.querySelectorAll(".blog-lang-btn")];
+    const storageKey = "attuner-serving-blog-lang";
+
+    function setLang(lang, persist) {
+      const target = lang === "zh" ? "zh" : "en";
+      panes.forEach((p) => {
+        p.hidden = p.getAttribute("data-lang") !== target;
+      });
+      buttons.forEach((b) => {
+        b.setAttribute("aria-pressed", String(b.getAttribute("data-set-lang") === target));
+      });
+      if (persist) {
+        try {
+          localStorage.setItem(storageKey, target);
+        } catch (e) {}
+        const url = new URL(window.location.href);
+        if (target === "zh") url.searchParams.set("lang", "zh");
+        else url.searchParams.delete("lang");
+        window.history.replaceState({}, "", url.toString());
+      }
+    }
+
+    buttons.forEach((btn) => {
+      btn.addEventListener("click", () => setLang(btn.getAttribute("data-set-lang"), true));
+    });
+
+    const params = new URLSearchParams(window.location.search);
+    const initial = params.get("lang") || (function () {
+      try {
+        return localStorage.getItem(storageKey);
+      } catch (e) {
+        return null;
+      }
+    })() || "en";
+    setLang(initial, false);
+  })();
+</script>
