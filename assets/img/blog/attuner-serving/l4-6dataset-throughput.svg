@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 455" width="960" height="455" role="img" aria-label="6-dataset continuous-batching E2E throughput speedup on NVIDIA L4">
   <rect width="960" height="455" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
-  <text x="480" y="30" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Full 6-Dataset Continuous-Batching E2E Speedup on NVIDIA L4 24GB (12 / 12 Wins)</text>
+  <text x="480" y="30" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Full 6-Dataset Continuous-Batching E2E Speedup on NVIDIA L4 24GB (Both Engines Faster on All 6)</text>
   <text x="480" y="49" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" fill="#64748b">Qwen3-4B (Merged) · n = 5,914 examples · bs=0 · 100% RAM-resident · PIC+ATTUNER (L1+L2) vs. Full (no prefix cache)</text>
 
   <!-- Legend -->

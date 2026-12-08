@@ -1,6 +1,6 @@
 ---
 layout: post
-title: "Bringing ATTUNER to Stock vLLM and SGLang: From 0.18× Regression to 12/12 Full-Suite Speedup"
+title: "Bringing ATTUNER to Stock vLLM and SGLang: From a 0.18× Regression to 1.68× Full-Suite Speedup"
 date: 2026-12-08 17:00:00 +0800
 description: "Systems lessons, Triton kernel optimizations, full 6-dataset dual-engine benchmarks, and future directions for recomputation-free Position-Independent KV Caching."
 tags: [kv-cache, llm-serving, vllm, sglang, triton, agents]
@@ -176,7 +176,7 @@ related_posts: false
 <div class="lang-pane" data-lang="en" markdown="1">
 
 <div class="blog-callout" markdown="1">
-<strong>TL;DR.</strong> We integrated <strong>ATTUNER</strong> <a href="#ref-1">[1]</a>—recomputation-free Position-Independent KV Caching—directly into stock <strong>vLLM 0.34</strong> <a href="#ref-2">[2]</a> and stock <strong>SGLang 1.0</strong> <a href="#ref-3">[3]</a> using a single shared <code>ArtifactKVStore</code>. On <code>Qwen3-4B</code>, single-request 8K TTFT speeds up by <strong>9.47× on vLLM</strong> and <strong>9.49× on SGLang</strong>—reaching <strong>29.01×</strong> on warm L1 RadixCache hits—with zero decode overhead, while 6-dataset macro accuracy across 5,914 examples agrees between engines within <strong>0.02%</strong>. Yet our first continuous-batching run delivered a brutal surprise: <strong>vLLM PIC was slower than Full Attention on all 6 datasets</strong>, collapsing to <code>0.18×</code> on MuSiQue. Fixing three systems bottlenecks—a <strong>single-kernel fused Triton KV scatter</strong>, <strong>half-RAM token-first pinned DMA</strong>, and <strong>L1 GPU prefix + L2 PIC synergy</strong>—flipped the scoreboard to <strong>12/12 wins across both engines</strong>, delivering <strong>1.67× on vLLM</strong> and <strong>1.68× on SGLang</strong> overall on L4 and up to <strong>2.39×</strong> on BigCodeBench.
+<strong>TL;DR.</strong> We integrated <strong>ATTUNER</strong> <a href="#ref-1">[1]</a>—recomputation-free Position-Independent KV Caching—directly into stock <strong>vLLM 0.34</strong> <a href="#ref-2">[2]</a> and stock <strong>SGLang 1.0</strong> <a href="#ref-3">[3]</a> using a single shared <code>ArtifactKVStore</code>. On <code>Qwen3-4B</code>, single-request 8K TTFT speeds up by <strong>9.47× on vLLM</strong> and <strong>9.49× on SGLang</strong>—reaching <strong>29.01×</strong> on warm L1 RadixCache hits—with zero decode overhead, while 6-dataset macro accuracy across 5,914 examples agrees between engines within <strong>0.02%</strong>. Yet our first continuous-batching run delivered a brutal surprise: <strong>vLLM PIC was slower than Full Attention on all 6 datasets</strong>, collapsing to <code>0.18×</code> on MuSiQue. Fixing three systems bottlenecks—a <strong>single-kernel fused Triton KV scatter</strong>, <strong>half-RAM token-first pinned DMA</strong>, and <strong>L1 GPU prefix + L2 PIC synergy</strong>—flipped the scoreboard to <strong>net speedups on all 6 datasets across both engines</strong>, delivering <strong>1.67× on vLLM</strong> and <strong>1.68× on SGLang</strong> overall on L4 and up to <strong>2.39×</strong> on BigCodeBench.
 </div>
 
 ## 1. Why PIC Needs Both 0%-Recompute Quality and a Production Data Plane
@@ -251,7 +251,7 @@ In `AttunerPICConnector`, we enabled `enable_prefix_caching=True`, tracked `star
 
 ## 5. Final Full-Suite Scoreboard Across All 6 Official Datasets
 
-Re-running all 6 official datasets—5,914 examples under `bs=0` continuous batching, 100% RAM-resident—on the same NVIDIA L4 24GB GPU turned a lopsided prototype into **12/12 end-to-end throughput wins across both engines**:
+Re-running all 6 official datasets—5,914 examples under `bs=0` continuous batching, 100% RAM-resident—on the same NVIDIA L4 24GB GPU turned a lopsided prototype into **consistent end-to-end throughput wins on all 6 datasets across both engines**:
 
 <figure class="blog-figure">
   <img src="/assets/img/blog/attuner-serving/l4-6dataset-throughput.svg" alt="Full 6-dataset continuous-batching E2E throughput speedup on NVIDIA L4 24GB showing 12 out of 12 wins across vLLM and SGLang" data-zoomable />
@@ -325,7 +325,7 @@ Stepping back from both the model-adaptation study <a href="#ref-1">[1]</a> and 
 <div class="lang-pane" data-lang="zh" hidden markdown="1">
 
 <div class="blog-callout" markdown="1">
-<strong>核心摘要：</strong>我们将零重算的位置无关 KV 复用方案 <strong>ATTUNER</strong> <a href="#ref-zh-1">[1]</a> 直接接入官方原版 <strong>vLLM 0.34</strong> <a href="#ref-zh-2">[2]</a> 与 <strong>SGLang 1.0</strong> <a href="#ref-zh-3">[3]</a>，双引擎共享同一套引擎无关的 <code>ArtifactKVStore</code>。在 <code>Qwen3-4B</code> 上，单请求 8K TTFT 在 vLLM 上提速 <strong>9.47×</strong>，在 SGLang 上提速 <strong>9.49×</strong>、热 L1 命中更达 <strong>29.01×</strong>，且解码零额外开销；6 个官方论文测试集共 5,914 条样本的双引擎宏平均精度仅差 <strong>0.02%</strong>。但真正拉到高并发连续批处理时，首版原型却出现惊人反转：<strong>vLLM PIC 在全部 6 个数据集上都慢于 Full Attention</strong>，MuSiQue 甚至跌至 <code>0.18×</code>。解决三大系统瓶颈——<strong>单核融合 Triton KV Scatter</strong>、<strong>半内存 Token-First 锁页 DMA</strong> 与 <strong>L1 GPU 前缀缓存 + L2 PIC 协同</strong>——后，双引擎在同卡全量 6 集上实现 <strong>12/12 全面反超</strong>，L4 总耗时分别加速 <strong>1.67×</strong> 与 <strong>1.68×</strong>，BigCodeBench 最高达 <strong>2.39×</strong>。
+<strong>核心摘要：</strong>我们将零重算的位置无关 KV 复用方案 <strong>ATTUNER</strong> <a href="#ref-zh-1">[1]</a> 直接接入官方原版 <strong>vLLM 0.34</strong> <a href="#ref-zh-2">[2]</a> 与 <strong>SGLang 1.0</strong> <a href="#ref-zh-3">[3]</a>，双引擎共享同一套引擎无关的 <code>ArtifactKVStore</code>。在 <code>Qwen3-4B</code> 上，单请求 8K TTFT 在 vLLM 上提速 <strong>9.47×</strong>，在 SGLang 上提速 <strong>9.49×</strong>、热 L1 命中更达 <strong>29.01×</strong>，且解码零额外开销；6 个官方论文测试集共 5,914 条样本的双引擎宏平均精度仅差 <strong>0.02%</strong>。但真正拉到高并发连续批处理时，首版原型却出现惊人反转：<strong>vLLM PIC 在全部 6 个数据集上都慢于 Full Attention</strong>，MuSiQue 甚至跌至 <code>0.18×</code>。解决三大系统瓶颈——<strong>单核融合 Triton KV Scatter</strong>、<strong>半内存 Token-First 锁页 DMA</strong> 与 <strong>L1 GPU 前缀缓存 + L2 PIC 协同</strong>——后，双引擎在同卡全量 6 集上实现 <strong>6 个数据集 × 双引擎全面反超</strong>，L4 总耗时分别加速 <strong>1.67×</strong> 与 <strong>1.68×</strong>，BigCodeBench 最高达 <strong>2.39×</strong>。
 </div>
 
 ## 一、为什么 PIC 需要同时补齐“0% 重算精度层”与“单机生产执行面”？
@@ -394,7 +394,7 @@ Stepping back from both the model-adaptation study <a href="#ref-1">[1]</a> and 
 
 ## 五、全量 6 个官方测试集最终成绩单
 
-在同一张 NVIDIA L4 24GB 上重跑全部 6 个官方测试集——共 5,914 条样本，`bs=0` 连续批处理，100% 驻留主机内存——双引擎从最初的倒挂彻底逆转为 **12/12 全面端到端正提速**：
+在同一张 NVIDIA L4 24GB 上重跑全部 6 个官方测试集——共 5,914 条样本，`bs=0` 连续批处理，100% 驻留主机内存——双引擎从最初的倒挂彻底逆转为 **6 个数据集在 vLLM 与 SGLang 上全面正提速**：
 
 <figure class="blog-figure">
   <img src="/assets/img/blog/attuner-serving/l4-6dataset-throughput.svg" alt="NVIDIA L4 24GB 上 6 数据集连续批处理端到端吞吐加速比，12/12 全面胜出" data-zoomable />
@@ -464,10 +464,24 @@ Stepping back from both the model-adaptation study <a href="#ref-1">[1]</a> and 
 
 <div class="blog-cite-box" id="citation">
   <div class="blog-cite-bar">
-    <span>Citation · BibTeX</span>
-    <button type="button" class="blog-cite-btn" id="copy-blog-bibtex">Copy BibTeX</button>
+    <span>Citation · Blog Post (BibTeX)</span>
+    <button type="button" class="blog-cite-btn" data-copy-target="blog-post-bibtex">Copy BibTeX</button>
   </div>
-  <pre id="blog-bibtex">@misc{chen2026attunerrecomputationfreekvcache,
+  <pre id="blog-post-bibtex">@misc{chen2026attunerservingblog,
+  title        = {Bringing ATTUNER to Stock vLLM and SGLang: From a 0.18x Regression to 1.68x Full-Suite Speedup},
+  author       = {Xinghao Chen},
+  year         = {2026},
+  month        = {December},
+  howpublished = {\url{https://skycxh.github.io/blog/2026/attuner-vllm-sglang-serving/}}
+}</pre>
+</div>
+
+<div class="blog-cite-box">
+  <div class="blog-cite-bar">
+    <span>Citation · ATTUNER Paper (BibTeX)</span>
+    <button type="button" class="blog-cite-btn" data-copy-target="paper-bibtex">Copy BibTeX</button>
+  </div>
+  <pre id="paper-bibtex">@misc{chen2026attunerrecomputationfreekvcache,
   title         = {ATTUNER: Recomputation-Free Agentic Context KV Reuse},
   author        = {Xinghao Chen and Junnan Dong and Cai Ke and Chak Tou Leong and Haocheng Sun and Keyu Chen and Siyu An and Ruizhi Qiao and Xing Sun and Wenjie Li and Xiaoyu Shen},
   year          = {2026},
@@ -517,23 +531,23 @@ Stepping back from both the model-adaptation study <a href="#ref-1">[1]</a> and 
     })() || "en";
     setLang(initial, false);
 
-    const copyBtn = document.getElementById("copy-blog-bibtex");
-    const bibPre = document.getElementById("blog-bibtex");
-    if (copyBtn && bibPre) {
+    document.querySelectorAll("[data-copy-target]").forEach((copyBtn) => {
+      const targetEl = document.getElementById(copyBtn.getAttribute("data-copy-target"));
+      if (!targetEl) return;
       copyBtn.addEventListener("click", async () => {
         try {
-          await navigator.clipboard.writeText(bibPre.textContent);
+          await navigator.clipboard.writeText(targetEl.textContent);
           copyBtn.textContent = "Copied ✓";
           setTimeout(() => { copyBtn.textContent = "Copy BibTeX"; }, 2000);
         } catch (e) {
           const r = document.createRange();
-          r.selectNodeContents(bibPre);
+          r.selectNodeContents(targetEl);
           const s = window.getSelection();
           s.removeAllRanges();
           s.addRange(r);
           copyBtn.textContent = "Selected";
         }
       });
-    }
+    });
   })();
 </script>
