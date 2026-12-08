@@ -117,6 +117,41 @@ related_posts: false
   .blog-refs li {
     margin-bottom: 8px;
   }
+  .blog-cite-box {
+    margin: 28px 0 12px;
+    border: 1px solid var(--global-divider-color, #e2e8f0);
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--global-card-bg-color, #f8fafc);
+  }
+  .blog-cite-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--global-divider-color, #e2e8f0);
+    font-size: 0.85rem;
+    font-weight: 600;
+  }
+  .blog-cite-btn {
+    border: 1px solid var(--global-divider-color, #cbd5e1);
+    border-radius: 6px;
+    padding: 3px 10px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    background: var(--global-bg-color, #ffffff);
+    color: var(--global-text-color, #1e293b);
+  }
+  .blog-cite-box pre {
+    margin: 0;
+    padding: 14px 16px;
+    overflow-x: auto;
+    font-size: 0.82rem;
+    line-height: 1.6;
+    background: transparent;
+    border: 0;
+  }
 </style>
 
 <div class="blog-lang-bar" role="region" aria-label="Language switcher and links">
@@ -427,6 +462,22 @@ Stepping back from both the model-adaptation study <a href="#ref-1">[1]</a> and 
 
 </div>
 
+<div class="blog-cite-box" id="citation">
+  <div class="blog-cite-bar">
+    <span>Citation · BibTeX</span>
+    <button type="button" class="blog-cite-btn" id="copy-blog-bibtex">Copy BibTeX</button>
+  </div>
+  <pre id="blog-bibtex">@misc{chen2026attunerrecomputationfreekvcache,
+  title         = {ATTUNER: Recomputation-Free Agentic Context KV Reuse},
+  author        = {Xinghao Chen and Junnan Dong and Cai Ke and Chak Tou Leong and Haocheng Sun and Keyu Chen and Siyu An and Ruizhi Qiao and Xing Sun and Wenjie Li and Xiaoyu Shen},
+  year          = {2026},
+  eprint        = {2609.36722},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2609.36722}
+}</pre>
+</div>
+
 <script>
   (function () {
     const panes = [...document.querySelectorAll(".lang-pane")];
@@ -465,5 +516,24 @@ Stepping back from both the model-adaptation study <a href="#ref-1">[1]</a> and 
       }
     })() || "en";
     setLang(initial, false);
+
+    const copyBtn = document.getElementById("copy-blog-bibtex");
+    const bibPre = document.getElementById("blog-bibtex");
+    if (copyBtn && bibPre) {
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(bibPre.textContent);
+          copyBtn.textContent = "Copied ✓";
+          setTimeout(() => { copyBtn.textContent = "Copy BibTeX"; }, 2000);
+        } catch (e) {
+          const r = document.createRange();
+          r.selectNodeContents(bibPre);
+          const s = window.getSelection();
+          s.removeAllRanges();
+          s.addRange(r);
+          copyBtn.textContent = "Selected";
+        }
+      });
+    }
   })();
 </script>
