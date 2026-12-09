@@ -298,6 +298,20 @@ A natural question arises here: *if PIC only speeds up prefill, why does total e
 
 ## 6. Key Engineering Insights & Future Outlook
 
+### Design Tradeoff: Frozen Base KV + Online Query LoRA vs. Unified-Weight On-Policy PIC
+
+In our serving stack, offline artifact KV is produced strictly by the **unmodified base model**, while online suffix prefill and decode run with the **ATTUNER `q_proj` LoRA**—either merged into the weights for zero decode overhead or attached dynamically as PEFT LoRA. A natural architectural question follows: *would it be cleaner to use one unified LoRA-adapted model to both write artifact KV and serve online decoding, in an on-policy fashion?*
+
+The two designs optimize for different kinds of elegance:
+
+- **Where unified-weight on-policy PIC shines—operational simplicity and online self-population.** Using a single checkpoint everywhere eliminates the split between base and merged weights, removes dual cache namespaces, and makes cache-miss population seamless: whenever an online worker sees an uncached document, it can write the newly computed KV straight back into the shared pool without delegating to a separate base-weight Cold-P pool. Jointly training KV writing and reading can also raise the representational ceiling.
+- **Where frozen base KV + online query adaptation wins—KV asset decoupling and zero-reindex upgrades.** In enterprise serving, shared knowledge banks can hold tens of terabytes of cached KV in Mooncake or LMCache. Keeping artifact KV in **native base-model format** means one shared KV bank can serve standard Full or prefix-caching requests alongside multiple domain-specific ATTUNER adapters, and upgrading an adapter from v1 to v2 requires **zero re-indexing** of stored caches. Training is also far cheaper because frozen offline KV needs no backpropagation through long documents, and non-PIC requests retain 100% unmodified base behavior under dynamic LoRA.
+- **A subtle mathematical caveat.** An existing ATTUNER checkpoint cannot simply be reused to generate offline artifact KV without retraining. Even though ATTUNER only adapts `q_proj`, changing layer 0's queries alters layer 0's attention outputs and residual stream, cascading into shifted keys and values from layer 1 through the final layer. Moving to a unified-weight design requires on-policy training so cache writers and readers stay aligned.
+
+In short, **frozen base KV + online query LoRA** is the stronger architecture for a drop-in, multi-tenant KV reuse layer that coexists with standard base-model serving and 3-tier P/D disaggregation, whereas **unified-weight on-policy post-training** is a compelling blueprint for building a next-generation native-PIC foundation model.
+
+### Lessons Learned & Directions Ahead
+
 Stepping back from both the model-adaptation study <a href="#ref-1">[1]</a> and this serving sprint, four lessons and next steps stand out:
 
 1. **Single-request TTFT hides continuous-batching bottlenecks.** Had we stopped after the `9.5×` 8K TTFT plot, we would never have caught that 36-layer Python scatter loops and 2× RAM duplication turned vLLM into a `0.18×` regression on short multi-document queries. End-to-end continuous-batching benchmarks across diverse prompt and output lengths are non-negotiable.
@@ -450,6 +464,20 @@ Stepping back from both the model-adaptation study <a href="#ref-1">[1]</a> and 
 </div>
 
 ## 六、工程洞察与未来展望
+
+### 架构权衡：底座冻结建库 + 在线改 Q，还是全链路统一权重？
+
+在我们的部署链路中，所有可复用的离线 Artifact KV 均由**未加 LoRA 的原版底座模型**预计算，而在线拼装后的问题后缀与解码输出则由带 **ATTUNER `q_proj` LoRA** 的模型完成——线上既可合并权重以做到零解码开销，也可动态挂载 PEFT LoRA。这里自然会引出一个架构问题：*如果建库和推理全链路都直接用同一个带 LoRA 的模型来算，类似 on-policy 的统一权重设计，会不会更优雅？*
+
+两种设计其实代表了不同维度上的取舍：
+
+- **统一权重（类 on-policy）胜在工程极简与在线自举。** 全链路只维护一份权重，彻底消除底座与合并权重的异构区分及双命名空间；更重要的是在线遇到未缓存的新文档时，推理节点算完就能直接写回共享池，无需再交给独立的底座权重冷建库节点。若训练期同步对齐写 KV 与读 KV，理论表达上限也会更高。
+- **底座冻结建库 + 在线改 Q 胜在 KV 资产解耦与零重刷升级。** 在真实生产环境中，共享知识库沉淀在 Mooncake 或 LMCache 里的离线 KV 往往高达数十 TB。保持 Artifact KV 为**底座原生标准格式**，意味着同一份缓存池可以同时服务常规 Full 或前缀缓存请求、以及多个不同领域的 ATTUNER 适配器；即便将 ATTUNER 从 v1 重训升级到 v2，底层海量 KV 也**一比特都无需重算**。同时，训练期冻结离线 KV 无需对长文档反向传播，训练代价远低，动态 LoRA 模式下非 PIC 请求也能 100% 保留原底座能力。
+- **一个容易忽略的数学前提。** 现有针对底座 KV 训练好的 ATTUNER 权重，并不能直接拿来生成离线 Artifact KV。尽管 ATTUNER 只改了 `q_proj`，但第 0 层查询变化会改变第 0 层注意力输出与残差流，进而在第 1 层到最后一层引发 K/V 的级联分布偏移。若要走统一权重路线，必须在训练阶段就按 on-policy 方式把写 KV 纳入同一套权重联合训练。
+
+归根结底，如果定位是**与现有底座生态无缝共存、支持多租户共享与三层 P/D 解耦的外挂式 KV 复用层**，底座冻结 + 在线改 Q 护城河更深；而如果目标是后训练出一个**出厂即原生支持 PIC 的基础模型**，全链路统一权重的 on-policy 训练会是非常有潜力的下一代演进方向。
+
+### 核心体会与后续方向
 
 回顾从算法论文 <a href="#ref-zh-1">[1]</a> 到双引擎生产级落地的完整闭环，有四点最核心的体会与后续方向：
 
